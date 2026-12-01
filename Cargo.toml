@@ -62,7 +62,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 os_info = { version = "3", default-features = false }
 arc-swap = "1"
 # anchor_fixed.json (hand-fixed calibration) parsing.
-parking_lot = "0.12"
+parking_lot = "0.13"
 thiserror = "2"
 freenect = { path = "crates/freenect", optional = true }
 freenect2 = { path = "crates/freenect2", optional = true }

@@ -31,7 +31,7 @@ egui-winit = { version = "0.37", default-features = false, features = ["clipboar
 egui-rotate = { version = "4.0", features = ["software-cursor", "inspection"] }
 glutin = "0.32"
 glutin-winit = "0.5"
-parking_lot = "0.12"
+parking_lot = "0.13"
 # Lock-free single-slot publish of the latest captured frame from the capture
 # thread to the GL thread. Tiny, pure-Rust — keeps the zero-install/static goal.
 arc-swap = "1"
@@ -53,11 +53,11 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # Native folder picker for "keep my own copy of the capture". `xdg-portal`
 # (not gtk3) keeps the zero-install promise on Linux: the dialog goes through
 # the desktop portal over D-Bus, so no GTK to link or ship.
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Per-process CPU and memory, on every platform. Replaces a hand-rolled
 # /proc/self/stat reader that silently reported 0% everywhere but Linux —
 # which hid the Kinect v2's CPU depth pipeline saturating on Windows.
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 nusb = "0.2.7"
 egui_extras = "0.37"
 
