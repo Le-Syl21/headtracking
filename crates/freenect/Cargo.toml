@@ -8,6 +8,6 @@ publish = false
 
 [dependencies]
 freenect-sys = { path = "../freenect-sys" }
-parking_lot = "0.12"
+parking_lot = "0.13"
 thiserror = "2"
 tracing = "0.1"

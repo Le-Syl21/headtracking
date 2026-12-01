@@ -31,7 +31,7 @@ egui-winit = { version = "0.37", default-features = false, features = ["clipboar
 egui-rotate = { version = "4.0", features = ["software-cursor", "inspection"] }
 glutin = "0.32"
 glutin-winit = "0.5"
-parking_lot = "0.12"
+parking_lot = "0.13"
 # Lock-free single-slot publish of the latest captured frame from the capture
 # thread to the GL thread. Tiny, pure-Rust — keeps the zero-install/static goal.
 arc-swap = "1"

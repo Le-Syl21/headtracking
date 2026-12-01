@@ -195,7 +195,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1129,7 +1129,7 @@ name = "freenect"
 version = "0.1.0"
 dependencies = [
  "freenect-sys",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -1149,7 +1149,7 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "freenect2-sys",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -1442,7 +1442,7 @@ dependencies = [
  "freenect2",
  "libloading 0.9.1",
  "os_info",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
@@ -1469,7 +1469,7 @@ dependencies = [
  "nalgebra",
  "nusb",
  "os_info",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "png",
  "rfd",
  "sysinfo",
@@ -4628,7 +4628,7 @@ dependencies = [
 name = "webcam"
 version = "0.1.0"
 dependencies = [
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "sdl3-sys",
  "thiserror 2.0.21",
  "tracing",
