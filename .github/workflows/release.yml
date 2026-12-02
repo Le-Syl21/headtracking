@@ -275,9 +275,8 @@ jobs:
           fi
           echo "Tag $GITHUB_REF_NAME <-> Cargo.toml $crate : OK"
 
-      # `prefix-key` v2 (2026-12-02): the Windows cache was poisoned the same
-      # way again (ort-sys' build script hit a missing download dir, "The
-      # system cannot find the path specified").
+      # `prefix-key` v2 (2026-12-02): bumped for a Windows failure that
+      # turned out not to be the cache (see the ort-sys step below).
       # `prefix-key` bumped to v1: the v0 caches got poisoned — they held
       # ort-sys' build-script fingerprint (which replays a link-search
       # path into the ort download cache) WITHOUT the download cache
@@ -403,6 +402,16 @@ jobs:
         with:
           name: onnx-models
           path: crates/blazepose/models
+
+      # Rust 1.100 moved build scripts to build/<pkg>/<hash>/out, one level
+      # deeper. ort-sys rc.13 (copy-dylibs) still climbs three levels to find
+      # the target dir, lands on build/ and links its DLLs into build/examples
+      # and build/deps, which don't exist: "The system cannot find the path
+      # specified" on Windows. Creating them lets it finish (the DLLs it
+      # copies there are not ours to ship: onnxruntime is linked statically).
+      - name: Work around ort-sys and the new build-dir layout
+        shell: bash
+        run: mkdir -p target/release/build/examples target/release/build/deps
 
       - name: Build plugin (cargo)
         shell: bash
