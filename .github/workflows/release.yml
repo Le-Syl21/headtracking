@@ -275,6 +275,9 @@ jobs:
           fi
           echo "Tag $GITHUB_REF_NAME <-> Cargo.toml $crate : OK"
 
+      # `prefix-key` v2 (2026-12-02): the Windows cache was poisoned the same
+      # way again (ort-sys' build script hit a missing download dir, "The
+      # system cannot find the path specified").
       # `prefix-key` bumped to v1: the v0 caches got poisoned — they held
       # ort-sys' build-script fingerprint (which replays a link-search
       # path into the ort download cache) WITHOUT the download cache
@@ -286,7 +289,7 @@ jobs:
       # are skipped).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           key: ${{ matrix.target }}
           shared-key: release
           cache-directories: |
