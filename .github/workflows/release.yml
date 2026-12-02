@@ -416,6 +416,15 @@ jobs:
             mkdir -p "$d/examples" "$d/deps"
           done
 
+      # The runner's MSVC STL (14.52) refuses any Clang older than 22, and
+      # bindgen parses our C++ plugin headers with the runner's older
+      # libclang: "error STL1000: Unexpected compiler version". We only
+      # read declarations, so the STL's escape hatch is safe here.
+      - name: Let bindgen's libclang read the new MSVC STL
+        if: startsWith(matrix.os, 'windows')
+        shell: bash
+        run: echo "BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" >> "$GITHUB_ENV"
+
       - name: Build plugin (cargo)
         shell: bash
         run: cargo build --release --target ${{ matrix.target }} -p headtracking
