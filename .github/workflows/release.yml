@@ -411,7 +411,10 @@ jobs:
       # copies there are not ours to ship: onnxruntime is linked statically).
       - name: Work around ort-sys and the new build-dir layout
         shell: bash
-        run: mkdir -p target/release/build/examples target/release/build/deps
+        run: |
+          for d in target/release/build target/${{ matrix.target }}/release/build; do
+            mkdir -p "$d/examples" "$d/deps"
+          done
 
       - name: Build plugin (cargo)
         shell: bash
