@@ -5128,7 +5128,8 @@ struct Metrics {
     ir_frames: u32,
     window_start: Instant,
     last_log: Instant,
-    sys: sysinfo::System,
+    /// `None` when sysinfo cannot read the platform (CPU/RAM then stay at 0).
+    sys: Option<sysinfo::System>,
     pid: sysinfo::Pid,
 }
 
@@ -5170,7 +5171,7 @@ impl Metrics {
             ir_frames: 0,
             window_start: now,
             last_log: now,
-            sys: sysinfo::System::new(),
+            sys: sysinfo::System::new().ok(),
             pid: sysinfo::get_current_pid().unwrap_or_else(|_| sysinfo::Pid::from(0)),
         }
     }
@@ -5369,16 +5370,18 @@ impl Metrics {
             // sysinfo derives CPU% from the gap between two refreshes, so it
             // needs the previous sample to still be there — hence the long-lived
             // `System`. The 1 s window is comfortably above its 200 ms minimum.
-            self.sys.refresh_processes_specifics(
-                sysinfo::ProcessesToUpdate::Some(&[self.pid]),
-                true,
-                sysinfo::ProcessRefreshKind::nothing()
-                    .with_cpu()
-                    .with_memory(),
-            );
-            if let Some(proc_) = self.sys.process(self.pid) {
-                self.cpu_pct = proc_.cpu_usage();
-                self.ram_mib = proc_.memory() / (1024 * 1024);
+            if let Some(sys) = &mut self.sys {
+                sys.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::Some(&[self.pid]),
+                    true,
+                    sysinfo::ProcessRefreshKind::nothing()
+                        .with_cpu()
+                        .with_memory(),
+                );
+                if let Some(proc_) = sys.process(self.pid) {
+                    self.cpu_pct = proc_.cpu_usage();
+                    self.ram_mib = proc_.memory() / (1024 * 1024);
+                }
             }
             self.in_frames = 0;
             self.out_frames = 0;
@@ -6612,7 +6615,7 @@ impl App {
             // two readings that look like faults and are not.
             if let Some(brief) = &self.brief {
                 let mut close = false;
-                egui::Modal::new(egui::Id::new("device_brief")).show(ui.ctx(), |ui| {
+                egui::Modal::new(egui::Id::unique("device_brief")).show(ui.ctx(), |ui| {
                     ui.set_max_width(460.0);
                     ui.heading(&brief.title);
                     ui.add_space(6.0);
@@ -7895,7 +7898,7 @@ impl App {
         let aspect = match self.active.as_ref() {
             Some(active) => match (active.backend, active.rgb_texture.as_ref()) {
                 (_, Some(tex)) => {
-                    let s = tex.size_vec2();
+                    let s = tex.resolution_vec2();
                     if s.y > 0.0 { s.x / s.y } else { 16.0 / 9.0 }
                 }
                 (Backend::KinectV2, None) => 1920.0 / 1080.0,
@@ -7936,7 +7939,7 @@ impl App {
                 // while the pose came from a 1920×1080 colour frame would
                 // otherwise stretch the skeleton across the wrong pixels. Falls
                 // back to the texture size before the first pose arrives.
-                let tex_size = tex.size_vec2();
+                let tex_size = tex.resolution_vec2();
                 let (sw, sh) = match active.pose_src {
                     (w, h) if w > 0 && h > 0 => (w as f32, h as f32),
                     _ => (tex_size.x, tex_size.y),
@@ -8969,7 +8972,7 @@ struct FlattenGuides {
 fn flatten_image(src: &ColorImage, h: &[f64; 9], dst_w: usize, dst_h: usize) -> ColorImage {
     const OUTSIDE: egui::Color32 = egui::Color32::from_rgb(0x20, 0x20, 0x20);
     let (sw, sh) = (src.width(), src.height());
-    let px = &src.pixels;
+    let px = src.pixels();
     let mut out = vec![OUTSIDE; dst_w * dst_h];
     for y in 0..dst_h {
         let fy = y as f64 + 0.5;
@@ -9764,7 +9767,7 @@ fn apply_cab_style(ctx: &egui::Context) {
 /// Draw a help thumbnail at a given `width`, keeping aspect ratio (height
 /// follows). Used to fill a column with an example/setup image.
 fn show_thumb(ui: &mut egui::Ui, tex: &TextureHandle, width: f32) {
-    let size = tex.size_vec2();
+    let size = tex.resolution_vec2();
     let h = if size.x > 0.0 {
         width * size.y / size.x
     } else {
