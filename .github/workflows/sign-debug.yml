@@ -1,0 +1,34 @@
+# Temporary: find why osslsigncode crashes when it signs setup.ps1.
+name: sign-debug
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    environment: signing
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sign under gdb (no frame arguments printed)
+        env:
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osslsigncode libengine-pkcs11-openssl gdb >/dev/null
+          curl -fsSL https://github.com/Le-Syl21/ssign/releases/download/v0.1.11/ssign-pkcs11-linux-x86_64.tar.gz | tar xz
+          curl -fsSL -o c.der https://raw.githubusercontent.com/Le-Syl21/ssign/v0.1.11/ssign-core/src/certs/ccsca2021.der
+          openssl x509 -inform der -in c.der -out c.pem
+          f=$(git ls-files | grep 'setup.ps1$' | head -1); cp "$f" setup.ps1
+          printf 'Write-Host "hi"\r\n' > small.ps1
+          dpkg -l | awk '/osslsigncode|libengine-pkcs11|libssl3|libcurl4|libc6 /{print $2,$3}'
+          for s in small setup; do
+            gdb -batch -ex 'set print frame-arguments none' -ex 'set print entry-values no' \
+              -ex 'set debuginfod enabled off' -ex run -ex 'info sharedlibrary' -ex 'bt 40' \
+              --args osslsigncode sign -pkcs11module "$PWD/libssign_pkcs11.so" \
+              -pkcs11cert 'pkcs11:type=cert' -key 'pkcs11:type=private' \
+              -ac c.pem -h sha256 -t http://time.certum.pl/ -in $s.ps1 -out $s.out.ps1 > gdb-$s.log 2>&1 || true
+            echo "=== $s"; grep -E 'SIG|Succeeded|Failed|exited|^#[0-9]|ERROR' gdb-$s.log || true
+            grep -c 'SIG # Begin' $s.out.ps1 2>/dev/null || echo "no output file"
+          done
