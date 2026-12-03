@@ -2,8 +2,8 @@
 # sign-scripts.sh FILE...: Authenticode-sign PowerShell scripts in place, with
 # the Certum cloud key through ssign's PKCS#11 module and jsign.
 #
-# Not osslsigncode: its `pkcs11` OpenSSL engine (libp11 0.4.12 on Ubuntu 24.04)
-# crashes inside RSA_sign, whatever the script (seen 2026-12-02).
+# Not osslsigncode: through OpenSSL's `pkcs11` engine it crashes inside RSA_sign
+# on Ubuntu 24.04 with OpenSSL older than 3.0.13-0ubuntu3.17 (LP #2158304).
 # Needs CERTUM_EMAIL and CERTUM_OTP, Java, opensc and osslsigncode (to verify).
 set -euo pipefail
 SSIGN=v0.1.11
