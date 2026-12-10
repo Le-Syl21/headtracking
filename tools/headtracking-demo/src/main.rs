@@ -2056,6 +2056,33 @@ const KINECT_ACCESS_BUTTON: &str = "";
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 const KINECT_ACCESS_OK_NOTE: &str = "";
 
+/// What the Kinect driver probe found, as far as the banner cares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum KinectAccess {
+    /// Nothing to offer: no Kinect, or a working setup we didn't install.
+    #[default]
+    Fine,
+    /// A Kinect is on the bus without its OS access prerequisite (Linux udev
+    /// rule / Windows WinUSB binding): offer the install.
+    NeedsSetup,
+    /// Windows: every Kinect function runs on the WinUSB drivers our
+    /// `setup.ps1` installed: offer the uninstall, to go back to BAM or the
+    /// Microsoft Kinect SDK.
+    OurDrivers,
+}
+
+/// Probe the Kinect access state for the banner. Always [`KinectAccess::Fine`]
+/// on macOS.
+fn compute_kinect_access() -> KinectAccess {
+    if compute_kinect_access_hint() {
+        KinectAccess::NeedsSetup
+    } else if kinect_runs_on_our_drivers() {
+        KinectAccess::OurDrivers
+    } else {
+        KinectAccess::Fine
+    }
+}
+
 /// `true` when at least one Kinect on the USB bus lacks its OS access
 /// prerequisite (Linux udev rule / Windows WinUSB binding), so the fix
 /// banner is worth showing. Always `false` on macOS.
@@ -2235,7 +2262,8 @@ fn kinect_present_but_not_set_up() -> bool {
         $d = @(Get-WmiObject Win32_PnPEntity -ErrorAction SilentlyContinue | \
                Where-Object { $_.DeviceID -match $req }); \
         $bad = @($d | Where-Object { $ok -notcontains $_.Service }); \
-        Write-Output (\"present={0} missing={1}\" -f $d.Count, $bad.Count)";
+        $ours = @($d | Where-Object { $_.Name -match '^kinect_v[12]_' }); \
+        Write-Output (\"present={0} missing={1} ours={2}\" -f $d.Count, $bad.Count, $ours.Count)";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let out = Command::new("powershell")
@@ -2255,6 +2283,13 @@ fn kinect_present_but_not_set_up() -> bool {
     };
     let present = field("present=");
     let missing = field("missing=");
+    // Our INFs (libwdi, see setup\\drivers) name every function they bind
+    // `kinect_v1_*` / `kinect_v2_*`; Zadig and Microsoft keep "Xbox NUI ...".
+    let ours = field("ours=");
+    OUR_DRIVERS_SEEN.store(
+        present > 0 && missing == 0 && ours == present,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     // Always log what the probe saw — "no banner" support cases are
     // undiagnosable otherwise. Say what was *found*, not what the two
     // numbers would mean: the legend version of this line read as a verdict,
@@ -2263,6 +2298,7 @@ fn kinect_present_but_not_set_up() -> bool {
     info!(
         present,
         missing,
+        ours,
         "{}",
         driver_probe_verdict(present, missing)
     );
@@ -2278,6 +2314,23 @@ fn kinect_present_but_not_set_up() -> bool {
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn kinect_present_but_not_set_up() -> bool {
+    false
+}
+
+/// Set by the last Windows driver probe: every Kinect function on the bus is
+/// bound to the WinUSB drivers our `setup.ps1` installed.
+#[cfg(target_os = "windows")]
+static OUR_DRIVERS_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the last driver probe found the Kinect on our own drivers (read
+/// right after [`compute_kinect_access_hint`], which runs the probe).
+#[cfg(target_os = "windows")]
+fn kinect_runs_on_our_drivers() -> bool {
+    OUR_DRIVERS_SEEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn kinect_runs_on_our_drivers() -> bool {
     false
 }
 
@@ -2351,6 +2404,25 @@ SUBSYSTEM==\"usb\", ATTR{idVendor}==\"045e\", ATTR{idProduct}==\"02d9\", MODE=\"
 
 #[cfg(target_os = "windows")]
 fn fix_kinect_access() -> Result<(), String> {
+    run_setup_script_elevated("setup.ps1")
+}
+
+/// Windows: launch `setup\uninstall.ps1` elevated, which removes the WinUSB
+/// drivers `setup.ps1` installed (back to BAM / the Microsoft Kinect SDK).
+#[cfg(target_os = "windows")]
+fn uninstall_kinect_drivers() -> Result<(), String> {
+    run_setup_script_elevated("uninstall.ps1")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn uninstall_kinect_drivers() -> Result<(), String> {
+    Err("the Kinect drivers are only installed on Windows".to_string())
+}
+
+/// Find `name` in the release's `setup\` folder and run it in an elevated
+/// PowerShell (UAC prompt), in its own visible console.
+#[cfg(target_os = "windows")]
+fn run_setup_script_elevated(name: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -2360,11 +2432,17 @@ fn fix_kinect_access() -> Result<(), String> {
     // Release-ZIP layout puts the script under `setup\`; tolerate a flat
     // layout and a `bin\` subdir too.
     let candidates = [
-        dir.join("setup").join("setup.ps1"),
-        dir.join("setup.ps1"),
-        dir.join("..").join("setup").join("setup.ps1"),
+        dir.join("setup").join(name),
+        dir.join(name),
+        dir.join("..").join("setup").join(name),
     ];
     let Some(script) = candidates.iter().find(|p| p.is_file()) else {
+        if name != "setup.ps1" {
+            return Err(format!(
+                "couldn't find setup\\{name} next to {} — re-download the full release ZIP.",
+                dir.display()
+            ));
+        }
         return Err(format!(
             "couldn't find setup\\setup.ps1 next to {} — re-download the full release ZIP, or \
              bind WinUSB by hand with Zadig (see the project README, \"Manual Zadig \
@@ -2489,6 +2567,9 @@ struct App {
     /// libusb/WinUSB driver bound) — show the one-click fix banner. Always
     /// `false` on macOS, where libusb needs nothing.
     kinect_access_hint: bool,
+    /// Windows: the Kinect runs on the WinUSB drivers our `setup.ps1`
+    /// installed — the banner offers to uninstall them instead.
+    our_kinect_drivers: bool,
     /// Outcome of the last "fix it" click: `Ok` carries a follow-up note,
     /// `Err` carries a fallback hint (manual command line / "re-download
     /// the release ZIP"). Cleared on rescan.
@@ -5533,7 +5614,9 @@ impl Metrics {
 impl App {
     fn new(logs: Arc<Mutex<VecDeque<String>>>) -> Self {
         let available = detect_backends();
-        let kinect_access_hint = compute_kinect_access_hint();
+        let access = compute_kinect_access();
+        let kinect_access_hint = access == KinectAccess::NeedsSetup;
+        let our_kinect_drivers = access == KinectAccess::OurDrivers;
         Self {
             selected: Backend::None,
             usb_cache: None,
@@ -5546,6 +5629,7 @@ impl App {
             error: None,
             logs,
             kinect_access_hint,
+            our_kinect_drivers,
             kinect_access_result: None,
             kinect_access_recheck_at: None,
             screenshot_status: None,
@@ -5619,7 +5703,9 @@ impl App {
         // in, which is worse than showing nothing. The next frame starts a
         // fresh probe on its own.
         self.usb_cache = None;
-        self.kinect_access_hint = compute_kinect_access_hint();
+        let access = compute_kinect_access();
+        self.kinect_access_hint = access == KinectAccess::NeedsSetup;
+        self.our_kinect_drivers = access == KinectAccess::OurDrivers;
         self.kinect_access_result = None;
     }
 
@@ -6666,12 +6752,37 @@ impl App {
 
         // ----- Kinect access nudge (Kinect on the bus but no udev rule /
         // ----- WinUSB driver — offer the one-click fix)
-        if self.kinect_access_hint || self.kinect_access_result.is_some() {
+        if self.kinect_access_hint || self.our_kinect_drivers || self.kinect_access_result.is_some()
+        {
             let amber = Color32::from_rgb(0xff, 0xc4, 0x40);
             let mut do_fix = false;
+            let mut do_uninstall = false;
             Panel::top("kinect-access").show(ui, |ui| {
                 ui.add_space(3.0);
                 match &self.kinect_access_result {
+                    // Our drivers are in place: the install button turns
+                    // into its undo, for players going back to BAM.
+                    None if self.our_kinect_drivers => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Kinect drivers installed by HeadTracking")
+                                    .color(Color32::from_rgb(0x6c, 0xc7, 0x6c)),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "— BAM and the Microsoft Kinect SDK can't use the sensor \
+                                     while they are installed.",
+                                )
+                                .color(Color32::GRAY),
+                            );
+                            if ui
+                                .button("Uninstall Kinect drivers (back to BAM, UAC prompt)")
+                                .clicked()
+                            {
+                                do_uninstall = true;
+                            }
+                        });
+                    }
                     None => {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
@@ -6702,6 +6813,24 @@ impl App {
                 }
                 ui.add_space(3.0);
             });
+            if do_uninstall {
+                match uninstall_kinect_drivers() {
+                    Ok(()) => {
+                        info!("Kinect driver uninstall started");
+                        self.our_kinect_drivers = false;
+                        self.kinect_access_result = Some(Ok(
+                            "uninstaller launched — confirm the UAC prompt and type 'yes'. For \
+                             BAM, then install the Microsoft Kinect for Windows Runtime it \
+                             links to and replug the sensor."
+                                .to_string(),
+                        ));
+                    }
+                    Err(e) => {
+                        error!(error = %e, "Kinect driver uninstall failed");
+                        self.kinect_access_result = Some(Err(e));
+                    }
+                }
+            }
             if do_fix {
                 match fix_kinect_access() {
                     Ok(()) => {
