@@ -312,6 +312,21 @@ If it doesn't:
   you ran. Expect lower depth rates on CPU; this is a diagnosis, not a
   setting to leave on. Please send us both logs.
 
+##### Going back to BAM (uninstall the drivers)
+
+Double-click `setup\uninstall-kinect.cmd` (UAC prompt, type `yes`). It
+removes our WinUSB driver packages (`kinect_v1_*` / `kinect_v2_*`), the
+certificate `setup.ps1` trusted to install them, and the Kinect device
+instances, then rescans USB. Other Kinect drivers are left alone.
+
+`setup.ps1` deleted the Microsoft Kinect driver when it ran, so BAM and the
+Kinect SDK need it back: install the
+[Kinect for Windows Runtime 2.0](https://www.microsoft.com/en-us/download/details.aspx?id=44559)
+(Kinect v2) or the
+[Kinect for Windows Runtime 1.8](https://www.microsoft.com/en-us/download/details.aspx?id=40277)
+(Kinect v1), then unplug and replug the sensor. The script prints the same
+links when no Microsoft driver is left.
+
 ##### Option 2 — Manual Zadig fallback
 
 If you'd rather not run a script, or the script failed for some
@@ -704,6 +719,22 @@ Si pas le cas :
   et la ligne de log `Kinect v2 depth pipeline: forced by HT_DEPTH_PIPELINE`
   atteste lequel a tourné. La profondeur sera plus lente sur CPU : c'est un
   diagnostic, pas un réglage à laisser en place. Nous envoyer les deux logs.
+
+##### Revenir à BAM (désinstaller les drivers)
+
+Double-cliquer `setup\uninstall-kinect.cmd` (invite UAC, taper `yes`). Il
+retire nos packages WinUSB (`kinect_v1_*` / `kinect_v2_*`), le certificat
+que `setup.ps1` avait approuvé pour les installer et les instances de la
+Kinect, puis relance un scan USB. Les autres drivers Kinect ne sont pas
+touchés.
+
+`setup.ps1` avait supprimé le driver Microsoft de la Kinect : BAM et le SDK
+Kinect en ont besoin. Installer le
+[Kinect for Windows Runtime 2.0](https://www.microsoft.com/en-us/download/details.aspx?id=44559)
+(Kinect v2) ou le
+[Kinect for Windows Runtime 1.8](https://www.microsoft.com/en-us/download/details.aspx?id=40277)
+(Kinect v1), puis débrancher et rebrancher le capteur. Le script affiche
+les mêmes liens quand aucun driver Microsoft ne reste.
 
 ##### Option 2 — Zadig manuel (fallback)
 

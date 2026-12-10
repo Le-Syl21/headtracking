@@ -105,8 +105,8 @@ if (-not $env:HEADTRACKING_SETUP_FORCE) {
     Write-Host ""
     Write-Host " If you currently use BAM head tracking, Kinect Studio," -ForegroundColor Yellow
     Write-Host " or anything else that needs the Microsoft Kinect SDK" -ForegroundColor Yellow
-    Write-Host " driver, it WILL stop working until you reinstall the" -ForegroundColor Yellow
-    Write-Host " MS SDK runtime (manual, no automated rollback)." -ForegroundColor Yellow
+    Write-Host " driver, it WILL stop working until you run" -ForegroundColor Yellow
+    Write-Host " uninstall-kinect.cmd and reinstall the MS Kinect runtime." -ForegroundColor Yellow
     Write-Host ""
     Write-Host " Type 'yes' to proceed, anything else to abort." -ForegroundColor Yellow
     Write-Host ""
