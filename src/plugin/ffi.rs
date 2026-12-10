@@ -86,6 +86,9 @@ const RECENTER_HOLD: Duration = Duration::from_secs(2);
 /// A pose sample unchanged for this long counts as lost tracking.
 const TRACKING_STALE: Duration = Duration::from_millis(400);
 
+/// Farthest head distance from the sensor still taken as the player.
+const MAX_PLAYER_DISTANCE_MM: f32 = 2000.0;
+
 /// Per-frame decay applied to the view delta while tracking is lost —
 /// ~0.94^60 ≈ 2 % after one second at 60 fps: a calm glide home.
 const LOST_DECAY: f32 = 0.94;
@@ -568,7 +571,12 @@ fn apply_pose_to_view() {
         game.last_pose_ts = pose.timestamp_us;
         game.last_pose_seen = Instant::now();
     }
-    let lost = pose.confidence <= 0.0 || game.last_pose_seen.elapsed() > TRACKING_STALE;
+    // A head this far from the sensor is not a player at the cabinet: someone
+    // walking off, or a tracker latched onto the background. Following it
+    // zoomed the table out to nothing; treat it as lost instead.
+    let lost = pose.confidence <= 0.0
+        || game.last_pose_seen.elapsed() > TRACKING_STALE
+        || pose.position_mm[2] > MAX_PLAYER_DISTANCE_MM;
 
     let mut view = VPXViewSetupDef::default();
     // SAFETY: `view` is a valid out-pointer; getter follows the FFI contract.

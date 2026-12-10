@@ -22,6 +22,10 @@ use super::{HeadTracker, Pose, TrackingFault};
 use crate::config::{BackendKind, Config};
 use crate::filter::{MedianGate, OneEuroParams, OneEuroPose3D};
 
+/// A gap this long between two backend poses means the player was lost:
+/// the smoothing filters restart on the next pose.
+const REACQUIRE_GAP_US: u64 = 400_000;
+
 /// Result of the RGB anchor-calibration phase run at session start.
 #[cfg(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam"))]
 #[derive(Debug, Clone, Copy)]
@@ -201,6 +205,7 @@ impl TrackerSession {
                 // Spike gate ahead of the One-Euro filter; the window size
                 // is a live setting (see MedianGate docs for the trade-off).
                 let mut gate = MedianGate::new(crate::config::current().median_window_frames());
+                let mut last_raw_us: Option<u64> = None;
                 while !stop_for_thread.load(Ordering::Relaxed) {
                     // The in-game settings page edits the preset LIVE:
                     // follow it without waiting for the next game.
@@ -223,6 +228,17 @@ impl TrackerSession {
                         gate.reset();
                     }
                     if let Some(raw) = backend.poll() {
+                        // Backends publish only while they see the player: a
+                        // gap means they lost them. Start the filters afresh
+                        // on the comeback rather than easing in from wherever
+                        // the head was last seen.
+                        if last_raw_us
+                            .is_some_and(|t| raw.timestamp_us.saturating_sub(t) > REACQUIRE_GAP_US)
+                        {
+                            filter.reset();
+                            gate.reset();
+                        }
+                        last_raw_us = Some(raw.timestamp_us);
                         let gated = gate.push(raw.position_mm);
                         let smoothed = filter.update(gated, raw.timestamp_us);
                         latest_for_thread.store(Arc::new(Pose {

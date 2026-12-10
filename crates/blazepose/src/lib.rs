@@ -214,6 +214,23 @@ fn iou(a: &Detection, b: &Detection) -> f32 {
 /// detector (MediaPipe's detect-once-then-track).
 const TRACK_MIN_PRESENCE: f32 = 0.5;
 
+/// While tracking, the full-frame detector re-checks the subject every this
+/// many frames (~0.5 s at 30 fps; the detector costs a few ms).
+const REDETECT_EVERY: u32 = 15;
+
+/// Consecutive full-frame detector misses that end a track.
+const REDETECT_MISSES: u32 = 2;
+
+/// Outcome of the periodic full-frame check of a running track.
+enum TrackCheck {
+    /// The detector agrees (or it was not its turn): keep tracking.
+    Keep,
+    /// Nobody in frame: drop the track.
+    Lost,
+    /// A person away from the tracked crop: restart the track on them.
+    Elsewhere(Roi),
+}
+
 /// A decoded pose plus its two auxiliary ROI points (landmarks 33 & 34, frame
 /// px) that seed the next frame's tracking ROI.
 type TrackedPose = (Pose, [f32; 2], [f32; 2]);
@@ -267,6 +284,10 @@ pub struct BlazePose {
     aux_smooth: smoothing::PointBank<2>,
     /// Monotonic time base for the One-Euro timestamps.
     clock: std::time::Instant,
+    /// Tracked frames since the full-frame detector last ran.
+    since_detect: u32,
+    /// Consecutive full-frame detector misses on a running track.
+    detector_misses: u32,
 }
 
 impl BlazePose {
@@ -313,6 +334,8 @@ impl BlazePose {
             ),
             aux_smooth: smoothing::PointBank::new(smoothing::AUX_MIN_CUTOFF, smoothing::AUX_BETA),
             clock: std::time::Instant::now(),
+            since_detect: 0,
+            detector_misses: 0,
         })
     }
 
@@ -425,27 +448,18 @@ impl BlazePose {
         h: u32,
         layout: PixelLayout,
     ) -> Result<Option<Pose>, Error> {
-        match self.detect_full(frame, w, h, layout)? {
-            Some((pose, a0, a1)) => {
-                // One-shot = a fresh acquisition: restart the smoothing
-                // banks (their first sample passes through unchanged).
-                self.reset_smoothing();
-                let (pose, a0, a1) = self.smooth_tracked(pose, a0, a1);
-                self.last_aux = Some((a0, a1));
-                Ok(Some(pose))
-            }
-            None => {
-                self.last_aux = None;
-                Ok(None)
-            }
-        }
+        // One-shot = a fresh acquisition: restart the smoothing banks (their
+        // first sample passes through unchanged).
+        let found = self.detect_full(frame, w, h, layout)?;
+        Ok(self.acquire(found))
     }
 
     /// Live entry point — MediaPipe's **detect-once-then-track**. While a subject
-    /// is tracked we skip the detector entirely (its ROI jitter is what makes a
-    /// still skeleton tremble) and seed the ROI from the previous frame's
-    /// auxiliary landmarks; the detector re-runs only when tracking is lost.
-    /// Also faster than [`BlazePose::detect`] (no detector while tracking).
+    /// is tracked the ROI is seeded from the previous frame's auxiliary
+    /// landmarks, not from the detector (its ROI jitter is what makes a still
+    /// skeleton tremble). The detector re-runs when tracking is lost, and
+    /// every [`REDETECT_EVERY`] frames to check the track still holds a
+    /// person (see `check_track`). Faster than [`BlazePose::detect`].
     pub fn poll(
         &mut self,
         frame: &[u8],
@@ -455,6 +469,17 @@ impl BlazePose {
     ) -> Result<Option<Pose>, Error> {
         if let Some((a0, a1)) = self.last_aux {
             let roi = roi_from_points(a0, a1);
+            match self.check_track(frame, w, h, layout, roi)? {
+                TrackCheck::Keep => {}
+                TrackCheck::Lost => {
+                    self.last_aux = None;
+                    return Ok(None);
+                }
+                TrackCheck::Elsewhere(det_roi) => {
+                    let found = self.run_landmarks(frame, w, h, layout, det_roi)?;
+                    return Ok(self.acquire(found));
+                }
+            }
             if let Some((pose, na0, na1)) = self.run_landmarks(frame, w, h, layout, roi)? {
                 if pose.presence >= TRACK_MIN_PRESENCE {
                     let (pose, na0, na1) = self.smooth_tracked(pose, na0, na1);
@@ -465,17 +490,65 @@ impl BlazePose {
         }
         // No track yet, or tracking lost → re-acquire with the detector,
         // restarting the smoothing banks on the fresh subject.
-        match self.detect_full(frame, w, h, layout)? {
-            Some((pose, a0, a1)) => {
-                self.reset_smoothing();
-                let (pose, a0, a1) = self.smooth_tracked(pose, a0, a1);
-                self.last_aux = Some((a0, a1));
-                Ok(Some(pose))
+        let found = self.detect_full(frame, w, h, layout)?;
+        Ok(self.acquire(found))
+    }
+
+    /// Start a fresh track from a detector result (or drop it on `None`).
+    fn acquire(&mut self, found: Option<TrackedPose>) -> Option<Pose> {
+        self.since_detect = 0;
+        self.detector_misses = 0;
+        let Some((pose, a0, a1)) = found else {
+            self.last_aux = None;
+            return None;
+        };
+        self.reset_smoothing();
+        let (pose, a0, a1) = self.smooth_tracked(pose, a0, a1);
+        self.last_aux = Some((a0, a1));
+        Some(pose)
+    }
+
+    /// While tracking, the landmark model runs on a crop seeded from the
+    /// previous frame and only reports how much it believes in a body INSIDE
+    /// that crop. When the player walks off, the crop can settle on the
+    /// background (a door frame, the cabinet) with a presence above the
+    /// threshold, and the track never ends: the player comes back and is
+    /// never looked for again. So every [`REDETECT_EVERY`] frames the
+    /// full-frame detector runs too. Nobody found twice in a row → the track
+    /// is dropped; a person found clearly away from the crop → the track
+    /// jumps to them.
+    fn check_track(
+        &mut self,
+        frame: &[u8],
+        w: u32,
+        h: u32,
+        layout: PixelLayout,
+        roi: Roi,
+    ) -> Result<TrackCheck, Error> {
+        self.since_detect += 1;
+        if self.since_detect < REDETECT_EVERY {
+            return Ok(TrackCheck::Keep);
+        }
+        let Some(det) = self.detect_person(frame, w, h, layout, 0.5)? else {
+            self.detector_misses += 1;
+            if self.detector_misses >= REDETECT_MISSES {
+                return Ok(TrackCheck::Lost);
             }
-            None => {
-                self.last_aux = None;
-                Ok(None)
-            }
+            // One miss can be a blurred frame: look again on the next one.
+            self.since_detect = REDETECT_EVERY;
+            return Ok(TrackCheck::Keep);
+        };
+        self.since_detect = 0;
+        self.detector_misses = 0;
+        let det_roi = roi_from_points(det.keypoints[0], det.keypoints[1]);
+        let (dx, dy) = (
+            det_roi.center[0] - roi.center[0],
+            det_roi.center[1] - roi.center[1],
+        );
+        if (dx * dx + dy * dy).sqrt() > 0.5 * roi.box_size.max(det_roi.box_size) {
+            Ok(TrackCheck::Elsewhere(det_roi))
+        } else {
+            Ok(TrackCheck::Keep)
         }
     }
 
