@@ -18,7 +18,7 @@
     windows_subsystem = "windows"
 )]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, IsTerminal as _, Write};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -1118,6 +1118,9 @@ struct DemoShell {
     egui_ctx: egui::Context,
     egui_winit: Option<egui_winit::State>,
     painter: Option<egui_glow::Painter>,
+    /// CPU copy of every egui texture, so partial updates reach the GPU as
+    /// whole uploads (see [`merge_texture_delta`]).
+    texture_mirror: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
     /// Lazily created the first frame the parallax window is enabled.
     parallax: Option<ParallaxScene>,
     /// When the next animation frame is due. The camera feed only produces new
@@ -1141,6 +1144,7 @@ impl DemoShell {
             egui_ctx,
             egui_winit: None,
             painter: None,
+            texture_mirror: HashMap::new(),
             parallax: None,
             next_frame_at: Instant::now(),
         }
@@ -1215,9 +1219,17 @@ impl DemoShell {
         let painter = self.painter.as_mut().unwrap();
         // egui 0.36: several `ImageDelta` can be batched per texture id —
         // apply them in order.
+        //
+        // Every delta is resolved against a CPU copy of the texture and sent
+        // WHOLE. A Windows 10 + AMD Radeon cabinet showed every button with
+        // its fill but no label: fills sample the font atlas' first full
+        // upload, while glyphs arrive later as `glTexSubImage2D` patches —
+        // the suspect is a driver that drops those patches. Full deltas only
+        // cost an `Arc` clone; patches happen when new glyphs appear.
         for (id, image_deltas) in &full_output.textures_delta.set {
             for image_delta in image_deltas {
-                painter.set_texture(*id, image_delta);
+                let whole = merge_texture_delta(&mut self.texture_mirror, *id, image_delta);
+                painter.set_texture(*id, &whole);
             }
         }
         // SAFETY: glow calls on the current GL context, on the UI thread.
@@ -1230,6 +1242,7 @@ impl DemoShell {
         painter.paint_primitives(physical_dimensions, full_output.pixels_per_point, &clipped);
         for id in &full_output.textures_delta.free {
             painter.free_texture(*id);
+            self.texture_mirror.remove(id);
         }
         // egui 0.36: a TexturesDelta dropped non-empty debug-asserts —
         // everything above has been applied, say so.
@@ -9703,6 +9716,35 @@ fn load_thumb(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
 /// (~5 KB total), vendored in `assets/` so the build stays offline. Pushed to
 /// the end of each family, so they only kick in when nothing earlier covers the
 /// glyph.
+/// Apply `delta` to the CPU copy of texture `id` and return a delta that
+/// replaces the whole texture. A patch on a texture we never saw whole is
+/// passed through unchanged (egui always sends the full image first).
+fn merge_texture_delta(
+    mirror: &mut HashMap<egui::TextureId, Arc<egui::ColorImage>>,
+    id: egui::TextureId,
+    delta: &egui::epaint::ImageDelta,
+) -> egui::epaint::ImageDelta {
+    let egui::ImageData::Color(patch) = &delta.image;
+    let Some([x0, y0]) = delta.pos else {
+        mirror.insert(id, Arc::clone(patch));
+        return delta.clone();
+    };
+    let Some(image) = mirror.get_mut(&id) else {
+        return delta.clone();
+    };
+    let image = Arc::make_mut(image);
+    let [w, h] = image.resolution();
+    let [pw, ph] = patch.resolution();
+    let src = patch.pixels();
+    let dst = image.pixels_mut();
+    for row in 0..ph.min(h.saturating_sub(y0)) {
+        let n = pw.min(w.saturating_sub(x0));
+        let at = (y0 + row) * w + x0;
+        dst[at..at + n].copy_from_slice(&src[row * pw..row * pw + n]);
+    }
+    egui::epaint::ImageDelta::full(Arc::clone(&mirror[&id]), delta.options)
+}
+
 fn install_extra_glyph_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontFamily};
     let mut fonts = egui::FontDefinitions::default();
@@ -10389,6 +10431,34 @@ impl Drop for LogWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A patch lands in the CPU copy and comes out as a whole-texture delta
+    /// holding both the first upload and the patch.
+    #[test]
+    fn texture_patches_are_sent_whole() {
+        let id = egui::TextureId::Managed(0);
+        let opts = egui::TextureOptions::LINEAR;
+        let mut mirror = HashMap::new();
+        let base = egui::ColorImage::new([4, 3], vec![egui::Color32::WHITE; 12]);
+        let first = egui::epaint::ImageDelta::full(base, opts);
+        let out = merge_texture_delta(&mut mirror, id, &first);
+        assert!(out.pos.is_none());
+
+        let patch = egui::ColorImage::new([2, 2], vec![egui::Color32::RED; 4]);
+        let partial = egui::epaint::ImageDelta::partial([1, 1], patch, opts);
+        let out = merge_texture_delta(&mut mirror, id, &partial);
+        assert!(
+            out.pos.is_none(),
+            "a patch must reach the GPU as a full upload"
+        );
+        let egui::ImageData::Color(img) = &out.image;
+        assert_eq!(img.resolution(), [4, 3]);
+        let px = img.pixels();
+        assert_eq!(px[0], egui::Color32::WHITE);
+        assert_eq!(px[4 + 1], egui::Color32::RED);
+        assert_eq!(px[2 * 4 + 2], egui::Color32::RED);
+        assert_eq!(px[2 * 4 + 3], egui::Color32::WHITE);
+    }
 
     /// A directory we can create and write in is accepted.
     #[test]
