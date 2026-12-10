@@ -685,6 +685,153 @@ pub fn camera_pose(
     })
 }
 
+/// The cabinet's own frame, located in camera coordinates: where the
+/// lockbar is and which way the cabinet points.
+///
+/// The origin is the middle of the lockbar's screen edge, which is the
+/// bottom-centre of the playfield screen that VPX measures its player
+/// position from. Axes are VPX's player axes: `+X` to the player's right,
+/// `+Y` along the rails toward the backbox (the player stands at negative
+/// Y), `+Z` square to the plane of the rails and the lockbar. The rails run
+/// parallel to the screen on a cabinet, so this is the screen's own frame,
+/// the one VPX tips by the screen inclination itself.
+#[derive(Debug, Clone, Copy)]
+pub struct CabFrame {
+    origin: V3,
+    x: V3,
+    y: V3,
+    z: V3,
+}
+
+impl CabFrame {
+    /// A camera-space point, in millimetres, expressed in the cabinet frame.
+    #[must_use]
+    pub fn to_cab_mm(&self, p: [f32; 3]) -> [f32; 3] {
+        let d = (
+            f64::from(p[0]) - self.origin.0,
+            f64::from(p[1]) - self.origin.1,
+            f64::from(p[2]) - self.origin.2,
+        );
+        [
+            dot3(d, self.x) as f32,
+            dot3(d, self.y) as f32,
+            dot3(d, self.z) as f32,
+        ]
+    }
+
+    /// Where the camera itself sits in the cabinet frame, in millimetres.
+    #[must_use]
+    pub fn camera_mm(&self) -> [f32; 3] {
+        self.to_cab_mm([0.0; 3])
+    }
+}
+
+/// Locate the cabinet frame in camera coordinates from a detected anchor
+/// geometry, the intrinsics of the stream it was detected in, and the real
+/// lockbar width.
+///
+/// Works wherever the camera sits, since every direction is settled from the
+/// geometry rather than from an assumed framing: up is the side of the
+/// playfield the camera is on, and the backbox is the side of the lockbar
+/// away from its player edge. `None` when the geometry is degenerate (see
+/// [`camera_pose`]).
+#[must_use]
+pub fn cab_frame(
+    geom: &AnchorGeometry,
+    intr: &CameraIntrinsics,
+    lockbar_mm: f32,
+) -> Option<CabFrame> {
+    let f = f64::from(intr.fx);
+    if f.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+        || lockbar_mm.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+    {
+        return None;
+    }
+    let (cx, cy) = (f64::from(intr.cx), f64::from(intr.cy));
+    let fy = if intr.fy > 0.0 { f64::from(intr.fy) } else { f };
+    let ray = |p: Point| ((f64::from(p.0) - cx) / f, (f64::from(p.1) - cy) / fy, 1.0);
+    let (_, _, r, w3, n) = plane_basis(geom, intr)?;
+
+    // The screen edge's two ends: s·a and t·b, `lockbar_mm` apart along the
+    // lockbar direction. Least squares on s·a − t·b = −W·w (w oriented from
+    // the left end to the right one).
+    let (pl, pr) = (geom.corners[3], geom.corners[2]);
+    let (a, b) = (ray(pl), ray(pr));
+    let w = if pr.0 >= pl.0 { w3 } else { neg3(w3) };
+    let wl = f64::from(lockbar_mm);
+    let rhs = (-wl * w.0, -wl * w.1, -wl * w.2);
+    let nb = neg3(b);
+    let (m00, m01, m11) = (dot3(a, a), dot3(a, nb), dot3(nb, nb));
+    let (v0, v1) = (dot3(a, rhs), dot3(nb, rhs));
+    let det = m00 * m11 - m01 * m01;
+    let (s, t) = if det.abs() > 1e-12 {
+        ((v0 * m11 - v1 * m01) / det, (m00 * v1 - m01 * v0) / det)
+    } else {
+        (0.0, 0.0)
+    };
+    let origin = if s > 0.0 && t > 0.0 {
+        (
+            (s * a.0 + t * b.0) / 2.0,
+            (s * a.1 + t * b.1) / 2.0,
+            (s * a.2 + t * b.2) / 2.0,
+        )
+    } else {
+        // Fronto-parallel fallback, as `camera_pose` ranges it.
+        let w_px = f64::from(dist(pl, pr));
+        if w_px < 1.0 {
+            return None;
+        }
+        let z = f * wl / w_px;
+        let m = (f64::from(pl.0 + pr.0) / 2.0, f64::from(pl.1 + pr.1) / 2.0);
+        (z * (m.0 - cx) / f, z * (m.1 - cy) / fy, z)
+    };
+
+    // Up: the side of the playfield plane the camera is on.
+    let z_axis = if dot3(n, neg3(origin)) >= 0.0 {
+        n
+    } else {
+        neg3(n)
+    };
+
+    // Toward the backbox: away from the lockbar's player edge. That edge's
+    // middle, cast onto the playfield plane, sits on the player's side.
+    let pm = (
+        (geom.corners[0].0 + geom.corners[1].0) / 2.0,
+        (geom.corners[0].1 + geom.corners[1].1) / 2.0,
+    );
+    let pr3 = ray(pm);
+    let denom = dot3(z_axis, pr3);
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let k = dot3(z_axis, origin) / denom;
+    let player_edge = (k * pr3.0, k * pr3.1, k * pr3.2);
+    let toward_screen = (
+        origin.0 - player_edge.0,
+        origin.1 - player_edge.1,
+        origin.2 - player_edge.2,
+    );
+    let rp = unit3((
+        r.0 - z_axis.0 * dot3(r, z_axis),
+        r.1 - z_axis.1 * dot3(r, z_axis),
+        r.2 - z_axis.2 * dot3(r, z_axis),
+    ));
+    let y_axis = if dot3(rp, toward_screen) >= 0.0 {
+        rp
+    } else {
+        neg3(rp)
+    };
+    // Right-handed: the player faces +Y with +Z up, so +X = Y × Z.
+    let x_axis = cross3(y_axis, z_axis);
+
+    Some(CabFrame {
+        origin,
+        x: x_axis,
+        y: y_axis,
+        z: z_axis,
+    })
+}
+
 /// A 3x3 matrix, row-major. Small enough that a dependency would cost more
 /// than the twenty lines below.
 type M3 = [f64; 9];

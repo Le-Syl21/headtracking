@@ -77,6 +77,16 @@ struct GameSession {
     /// Set once the live anchor calibration's camera-pose notification has
     /// been pushed (the tracker thread fills the result asynchronously).
     calib_notified: bool,
+    /// The cabinet frame located by the live anchor calibration — what
+    /// absolute placement measures the head against. `None` until it lands,
+    /// or when it came back out of square.
+    cab: Option<CabFrame>,
+    /// Ease state: when the view started moving to a new kind of target
+    /// (tracking found again, relative to absolute) and the offset it left.
+    ease: Option<(Instant, [f32; 3])>,
+    /// What the previous frame did, to spot those changes.
+    was_lost: bool,
+    was_absolute: bool,
 }
 
 /// Hold the (already mapped everywhere) lockbar button this long to
@@ -92,6 +102,15 @@ const MAX_PLAYER_DISTANCE_MM: f32 = 2000.0;
 /// Per-frame decay applied to the view delta while tracking is lost —
 /// ~0.94^60 ≈ 2 % after one second at 60 fps: a calm glide home.
 const LOST_DECAY: f32 = 0.94;
+
+/// How long the view takes to settle on a new kind of target: tracking found
+/// again after a loss, or the switch from relative to absolute placement.
+const EASE: Duration = Duration::from_millis(800);
+
+/// Head positions absolute placement accepts, in the cabinet frame (mm). A
+/// head outside this box is not a player at the lockbar — or the cabinet
+/// was located wrong — and counts as lost.
+const PLAYER_BOX_MM: [(f32, f32); 3] = [(-800.0, 800.0), (-1500.0, 300.0), (100.0, 1500.0)];
 
 /// How long the startup notification stays on screen — it carries the
 /// active camera plus the setup reminders, so give it time to be read.
@@ -391,6 +410,10 @@ extern "C" fn on_game_start(_msg_id: u32, _context: *mut c_void, _data: *mut c_v
                     recentered_this_hold: false,
                     pending_note,
                     calib_notified: false,
+                    cab: None,
+                    ease: None,
+                    was_lost: true,
+                    was_absolute: false,
                 });
                 // A continuously moving camera invalidates VPX's static
                 // prerender pass — disable it like the in-game POV page does.
@@ -536,6 +559,7 @@ fn apply_pose_to_view() {
         let mut view = VPXViewSetupDef::default();
         // SAFETY: getter follows the FFI contract; we own `view`.
         unsafe { getter(&raw mut view) };
+        game.cab = locate_cab(game.tracker.backend_name(), &calib);
         if let Some(note) =
             camera_pose_note(game.tracker.backend_name(), &calib, view.screenInclination)
             && let Some(notify) = vpx.PushNotification
@@ -574,13 +598,32 @@ fn apply_pose_to_view() {
     // A head this far from the sensor is not a player at the cabinet: someone
     // walking off, or a tracker latched onto the background. Following it
     // zoomed the table out to nothing; treat it as lost instead.
-    let lost = pose.confidence <= 0.0
+    let mut lost = pose.confidence <= 0.0
         || game.last_pose_seen.elapsed() > TRACKING_STALE
         || pose.position_mm[2] > MAX_PLAYER_DISTANCE_MM;
 
     let mut view = VPXViewSetupDef::default();
     // SAFETY: `view` is a valid out-pointer; getter follows the FFI contract.
     unsafe { getter(&raw mut view) };
+
+    // Read the live config every frame. The lock is uncontended (only the
+    // VPX settings UI ever takes a write lock, and that's rare), so this
+    // is essentially a memcpy.
+    let cfg = config::current();
+
+    // Absolute placement: the head in the cabinet frame, which is VPX's own
+    // player frame. Only the Window layout has a player position to set.
+    let absolute =
+        if cfg.absolute_placement && ViewMode::from_i32(view.viewMode) == ViewMode::Window {
+            game.cab.map(|cab| cab.to_cab_mm(pose.position_mm))
+        } else {
+            None
+        };
+    if let Some(head) = absolute
+        && !in_player_box(head)
+    {
+        lost = true;
+    }
 
     let Some(baseline) = game.baseline else {
         if lost {
@@ -615,10 +658,13 @@ fn apply_pose_to_view() {
         return;
     };
 
-    // Read the live config every frame. The lock is uncontended (only the
-    // VPX settings UI ever takes a write lock, and that's rare), so this
-    // is essentially a memcpy.
-    let cfg = config::current();
+    // A new kind of target eases in from wherever the view is now, instead
+    // of jumping there.
+    if !lost && (game.was_lost || game.was_absolute != absolute.is_some()) {
+        game.ease = Some((Instant::now(), game.applied));
+    }
+    game.was_lost = lost;
+    game.was_absolute = absolute.is_some();
 
     if lost {
         // Glide calmly back toward the authored POV instead of freezing
@@ -645,11 +691,28 @@ fn apply_pose_to_view() {
         // Master gain times the per-axis trim. Keeping the master as one
         // number means a config that only ever set `Gain` behaves exactly as
         // it did; the trims default to 1.0 and cost a multiply.
-        game.applied = [
-            delta.dx * cfg.gain * cfg.gain_x,
-            delta.dy * cfg.gain * cfg.gain_y,
-            delta.dz * cfg.gain * cfg.gain_z,
-        ];
+        let target = match absolute {
+            Some(head) => {
+                let placed = player_to_view(head, &view);
+                std::array::from_fn(|i| placed[i] - baseline.view_xyz[i])
+            }
+            None => [
+                delta.dx * cfg.gain * cfg.gain_x,
+                delta.dy * cfg.gain * cfg.gain_y,
+                delta.dz * cfg.gain * cfg.gain_z,
+            ],
+        };
+        game.applied = match game.ease {
+            Some((since, from)) if since.elapsed() < EASE => {
+                let k = since.elapsed().as_secs_f32() / EASE.as_secs_f32();
+                let k = k * k * (3.0 - 2.0 * k);
+                std::array::from_fn(|i| from[i] + (target[i] - from[i]) * k)
+            }
+            _ => {
+                game.ease = None;
+                target
+            }
+        };
     }
 
     view.viewX = baseline.view_xyz[0] + game.applied[0];
@@ -680,6 +743,31 @@ fn window_player_rotation(view: &VPXViewSetupDef) -> f32 {
         0.0
     };
     slope - view.screenInclination.to_radians()
+}
+
+/// A player position (mm, VPX player frame: origin at the bottom centre of
+/// the screen) as `viewX/Y/Z`, with the host's own maths
+/// (`ViewSetup::SetViewPosFromPlayerPosition`).
+fn player_to_view(player_mm: [f32; 3], view: &VPXViewSetupDef) -> [f32; 3] {
+    use crate::camera::units::mm_to_vpu;
+    let (s, c) = window_player_rotation(view).sin_cos();
+    let (y, z) = (mm_to_vpu(player_mm[1]), mm_to_vpu(player_mm[2]));
+    let bottom = if view.realToVirtualScale > 0.0 {
+        view.windowBottomZOfs * view.sceneScaleY / view.realToVirtualScale
+    } else {
+        view.windowBottomZOfs
+    };
+    [
+        mm_to_vpu(player_mm[0]),
+        y * c - z * s,
+        y * s + z * c + bottom,
+    ]
+}
+
+fn in_player_box(head: [f32; 3]) -> bool {
+    head.iter()
+        .zip(PLAYER_BOX_MM)
+        .all(|(v, (lo, hi))| (lo..=hi).contains(v))
 }
 
 /// Build the one-shot startup notification: the camera the plugin tracks
@@ -733,14 +821,13 @@ fn startup_note(device: &str, _backend: &str, _cfg: &config::Config) -> Option<s
     std::ffi::CString::new(text).ok()
 }
 
-/// Camera pose derived from the LIVE anchor calibration + the host's
-/// lockbar width, formatted for the VPX notification.
+/// What the cabinet is located from: the intrinsics of the stream the anchor
+/// was found in, and the lockbar width VPX has for this cabinet.
 #[cfg(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam"))]
-fn camera_pose_note(
+fn calib_inputs(
     backend: &str,
     calib: &crate::tracker::session::CameraCalibration,
-    screen_incl_deg: f32,
-) -> Option<std::ffi::CString> {
+) -> Option<(anchor::CameraIntrinsics, f32)> {
     let cfg = config::current();
     let pref_path = STATE.lock().as_ref()?.pref_path.clone();
     let lockbar_mm = pref_path
@@ -771,6 +858,70 @@ fn camera_pose_note(
     } else {
         crate::calibration::LOCKBAR_WIDTH_MM
     };
+    Some((intr, lockbar))
+}
+
+/// The cabinet frame absolute placement measures the head against. Refused
+/// when the outline rebuilds out of square: the frame would be as wrong as
+/// the camera-pose note says the figures are.
+#[cfg(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam"))]
+fn locate_cab(
+    backend: &str,
+    calib: &crate::tracker::session::CameraCalibration,
+) -> Option<CabFrame> {
+    let (intr, lockbar) = calib_inputs(backend, calib)?;
+    let pose = anchor::camera_pose(&calib.geometry, &intr, lockbar)?;
+    if (pose.rect_angle_deg - 90.0).abs() > 3.0 {
+        warn!(
+            rect_angle = pose.rect_angle_deg,
+            "cabinet out of square: absolute placement stays off"
+        );
+        return None;
+    }
+    let cab = anchor::cab_frame(&calib.geometry, &intr, lockbar)?;
+    let cam = cab.camera_mm();
+    info!(
+        camera_x_mm = cam[0],
+        camera_y_mm = cam[1],
+        camera_z_mm = cam[2],
+        "cabinet located: absolute placement available"
+    );
+    Some(cab)
+}
+
+#[cfg(not(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam")))]
+fn locate_cab(
+    _backend: &str,
+    _calib: &crate::tracker::session::CameraCalibration,
+) -> Option<CabFrame> {
+    None
+}
+
+#[cfg(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam"))]
+type CabFrame = anchor::CabFrame;
+
+/// Featureless builds (unit tests) never locate a cabinet.
+#[cfg(not(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam")))]
+#[derive(Debug, Clone, Copy)]
+struct CabFrame;
+
+#[cfg(not(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam")))]
+impl CabFrame {
+    fn to_cab_mm(self, p: [f32; 3]) -> [f32; 3] {
+        p
+    }
+}
+
+/// Camera pose derived from the LIVE anchor calibration + the host's
+/// lockbar width, formatted for the VPX notification.
+#[cfg(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam"))]
+fn camera_pose_note(
+    backend: &str,
+    calib: &crate::tracker::session::CameraCalibration,
+    screen_incl_deg: f32,
+) -> Option<std::ffi::CString> {
+    let (intr, lockbar) = calib_inputs(backend, calib)?;
+    let fx = intr.fx;
     let pose = anchor::camera_pose(&calib.geometry, &intr, lockbar)?;
     // The log gets every field with its own name, so a support thread can
     // read the pose without the reader having to know the struct.
@@ -823,6 +974,8 @@ fn camera_pose_note(
              fixes it — the lockbar width is not the cause.",
             pose.rect_angle_deg,
         ));
+    } else if config::current().absolute_placement {
+        text.push_str("\nAbsolute placement on: the view now follows where your head really is.");
     }
     std::ffi::CString::new(text).ok()
 }
@@ -953,7 +1106,57 @@ enum LoadError {
 
 #[cfg(test)]
 mod tests {
-    use super::{TrackingFault, fault_note, host_native_path};
+    use super::{
+        TrackingFault, VPXViewSetupDef, fault_note, host_native_path, in_player_box, player_to_view,
+    };
+    use crate::camera::units::{mm_to_vpu, vpu_to_mm};
+
+    fn window_view(incline_deg: f32) -> VPXViewSetupDef {
+        VPXViewSetupDef {
+            viewMode: 2,
+            screenInclination: incline_deg,
+            windowBottomZOfs: 100.0,
+            windowTopZOfs: 100.0,
+            sceneScaleY: 1.2,
+            realToVirtualScale: 1.5,
+            screenWidth: 100.0,
+            ..Default::default()
+        }
+    }
+
+    /// A flat screen leaves the player position as it is, raised by the
+    /// window's bottom height, as VPX does.
+    #[test]
+    fn player_position_on_a_flat_screen() {
+        let v = player_to_view([50.0, -300.0, 600.0], &window_view(0.0));
+        assert!((v[0] - mm_to_vpu(50.0)).abs() < 1e-3);
+        assert!((v[1] - mm_to_vpu(-300.0)).abs() < 1e-3);
+        assert!((v[2] - (mm_to_vpu(600.0) + 100.0 * 1.2 / 1.5)).abs() < 1e-3);
+    }
+
+    /// Undoing it with VPX's `GetPlayerPositionFromViewPos` gives the player
+    /// position back on a tilted screen.
+    #[test]
+    fn player_position_round_trips_through_vpx_inverse() {
+        let view = window_view(6.5);
+        let p = [-40.0, -250.0, 650.0];
+        let v = player_to_view(p, &view);
+        // VPX: rotate by −(slope − inclination); the slope is 0 here.
+        let a = 6.5f32.to_radians();
+        let (s, c) = a.sin_cos();
+        let z = v[2] - 100.0 * 1.2 / 1.5;
+        let back = [v[0], v[1] * c - z * s, v[1] * s + z * c].map(vpu_to_mm);
+        for i in 0..3 {
+            assert!((back[i] - p[i]).abs() < 0.05, "{back:?} vs {p:?}");
+        }
+    }
+
+    #[test]
+    fn player_box_rejects_the_far_wall() {
+        assert!(in_player_box([0.0, -300.0, 600.0]));
+        assert!(!in_player_box([0.0, -2500.0, 600.0]));
+        assert!(!in_player_box([0.0, -300.0, 2000.0]));
+    }
 
     #[test]
     fn host_native_path_keeps_an_ascii_pref_path() {

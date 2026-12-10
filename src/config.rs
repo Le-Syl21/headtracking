@@ -129,6 +129,10 @@ pub struct Config {
     pub invert_x: bool,
     pub invert_y: bool,
     pub invert_z: bool,
+    /// Place the view from the head's real position in the cabinet, once the
+    /// live anchor calibration has located the camera. Off, or until then,
+    /// the view follows head movement relative to the authored POV.
+    pub absolute_placement: bool,
     /// Manual webcam focal length in pixels; `0` = automatic (nominal
     /// focal now, playfield-rectangle homography when it lands).
     pub webcam_focal_px: f32,
@@ -215,6 +219,7 @@ impl Default for Config {
             invert_x: false,
             invert_y: false,
             invert_z: false,
+            absolute_placement: true,
             webcam_focal_px: 0.0,
             baseline_offset_x_mm: 0.0,
             baseline_offset_y_mm: 0.0,
@@ -237,6 +242,7 @@ static CONFIG: RwLock<Config> = RwLock::new(Config {
     invert_x: false,
     invert_y: false,
     invert_z: false,
+    absolute_placement: true,
     webcam_focal_px: 0.0,
     baseline_offset_x_mm: 0.0,
     baseline_offset_y_mm: 0.0,
@@ -335,6 +341,13 @@ unsafe extern "C" fn get_invert_y() -> c_int {
 }
 unsafe extern "C" fn set_invert_y(v: c_int) {
     rw!().invert_y = v != 0;
+}
+
+unsafe extern "C" fn get_absolute_placement() -> c_int {
+    c_int::from(current().absolute_placement)
+}
+unsafe extern "C" fn set_absolute_placement(v: c_int) {
+    rw!().absolute_placement = v != 0;
 }
 
 unsafe extern "C" fn get_invert_z() -> c_int {
@@ -638,6 +651,14 @@ pub unsafe fn register_settings(api: &MsgPluginAPI, endpoint_id: u32, webcam_nam
             std::ptr::null_mut(),
             get_median_window,
             set_median_window,
+        ),
+        make_bool_setting(
+            c"AbsolutePlacement",
+            c"Absolute placement",
+            c"Place the view from where your head really is in the cabinet, located from the lockbar a few seconds into the game, like a real window. Gain, invert and baseline offset settings then stop applying. Off, the view follows your head relative to the table's own POV.",
+            true,
+            get_absolute_placement,
+            set_absolute_placement,
         ),
         make_bool_setting(
             c"InvertX",

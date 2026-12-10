@@ -68,6 +68,7 @@ VPX scans `plugins/<id>/plugin.cfg` to discover plugins.
    Enable          = 1
    Backend         = 0     ; 0=Auto (Kinect v2 → v1 → Webcam), 1=Kinect v2, 2=Kinect v1, 3=Webcam
    DeviceIndex     = 0     ; which webcam — the in-game dropdown shows real device names
+   AbsolutePlacement = 1   ; place the view from your real head position (see below); 0 = relative
    Gain            = 1.0   ; multiplier on the head-motion delta (0.5 is a good cab start)
    GainX           = 1.0   ; per-axis trims multiplying Gain (0.0–3.0): left/right
    GainY           = 1.0   ; up/down
@@ -101,8 +102,17 @@ VPX scans `plugins/<id>/plugin.cfg` to discover plugins.
      enable the **cabinet autofit** mode. Window is the mode designed for
      head tracking: the screen becomes a fixed window into the cabinet
      and the fish-tank effect happens inside the table.
-   * Stand in your normal play position when the table loads — the first
-     stable pose is captured as the neutral baseline
+   * **Absolute placement** (default): a few seconds into the game the
+     plugin finds the lockbar and the side rails in the camera image,
+     which locates the camera on the cabinet. From then on the view is
+     set from where your head really is, measured from the bottom centre
+     of the screen exactly like VPX's own Player X/Y/Z, the way BAM does
+     it. Gain, invert and baseline offsets don't apply there. When the
+     cabinet can't be located (outline not found, or rebuilt out of
+     square), or with `AbsolutePlacement = 0`, the plugin falls back to
+     relative mode below.
+   * Relative mode: stand in your normal play position when the table
+     loads — the first stable pose is captured as the neutral baseline
      (`BaselineOffsetX/Y/Z` nudges it afterwards without recapturing).
 
 
@@ -469,6 +479,7 @@ dossier — VPX scanne `plugins/<id>/plugin.cfg` pour découvrir les plugins.
    Enable          = 1
    Backend         = 0     ; 0=Auto (Kinect v2 → v1 → Webcam), 1=Kinect v2, 2=Kinect v1, 3=Webcam
    DeviceIndex     = 0     ; quelle webcam — la dropdown in-game affiche les vrais noms
+   AbsolutePlacement = 1   ; place la vue d'après la vraie position de la tête (voir plus bas) ; 0 = relatif
    Gain            = 1.0   ; multiplicateur sur le delta tête (0.5 = bon départ sur cab)
    GainX           = 1.0   ; correctifs par axe multipliant Gain (0.0–3.0) : gauche/droite
    GainY           = 1.0   ; haut/bas
@@ -502,8 +513,17 @@ dossier — VPX scanne `plugins/<id>/plugin.cfg` pour découvrir les plugins.
      activer le mode **cabinet autofit**. Window est le mode conçu pour le
      head tracking : l'écran devient une fenêtre fixe sur le cab et
      l'effet fish-tank se produit dans la table.
-   * Se placer en position de jeu normale au chargement de la table — la
-     première pose stable est capturée comme baseline neutre
+   * **Placement absolu** (par défaut) : quelques secondes après le début
+     de la partie, le plugin repère la lockbar et les rails latéraux dans
+     l'image, ce qui situe la caméra sur le cab. La vue est ensuite placée
+     d'après la vraie position de la tête, mesurée depuis le bas-centre
+     de l'écran comme les Player X/Y/Z de VPX, à la façon de BAM. Gain,
+     inversions et offsets de baseline ne s'y appliquent pas. Si le cab
+     n'est pas situé (contour non trouvé, ou reconstruit hors d'équerre),
+     ou avec `AbsolutePlacement = 0`, le plugin repasse en mode relatif
+     ci-dessous.
+   * Mode relatif : se placer en position de jeu normale au chargement de
+     la table — la première pose stable est capturée comme baseline neutre
      (`BaselineOffsetX/Y/Z` l'ajuste ensuite sans recapturer).
 
 
