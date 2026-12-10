@@ -171,6 +171,20 @@ fn main() {
 /// Same heuristic as the root `build.rs`: walk through known clang resource
 /// dirs, fall back to GCC's, give up if nothing has `stddef.h`.
 fn compiler_resource_include_dir() -> Option<PathBuf> {
+    // A cross toolchain that hands bindgen its own header set (cargo-zigbuild
+    // passes -nostdinc plus Zig's libc/libc++ include dirs) must not get the
+    // host compiler's builtin headers in front of them: they break the
+    // include_next chain and every <stdint.h> type goes missing.
+    let target = env::var("TARGET").unwrap_or_default();
+    for name in [
+        format!("BINDGEN_EXTRA_CLANG_ARGS_{target}"),
+        format!("BINDGEN_EXTRA_CLANG_ARGS_{}", target.replace('-', "_")),
+        "BINDGEN_EXTRA_CLANG_ARGS".to_owned(),
+    ] {
+        if env::var(&name).is_ok_and(|v| v.split_whitespace().any(|a| a == "-nostdinc")) {
+            return None;
+        }
+    }
     if let Ok(out) = Command::new("clang").arg("-print-resource-dir").output()
         && out.status.success()
     {
