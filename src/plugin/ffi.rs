@@ -92,6 +92,13 @@ struct GameSession {
     /// What the previous frame did, to spot those changes.
     was_lost: bool,
     was_absolute: bool,
+    /// The view position this plugin last wrote, to notice when the host
+    /// writes one of its own (a POV or player-position edit in the in-game
+    /// settings).
+    last_written: Option<[f32; 3]>,
+    /// When the host last changed the view under us. Tracking holds off
+    /// until the edits have been quiet for [`HOST_EDIT_HOLD`].
+    host_edit_at: Option<Instant>,
 }
 
 /// Hold the (already mapped everywhere) lockbar button this long to
@@ -111,6 +118,10 @@ const LOST_DECAY: f32 = 0.94;
 /// How long the view takes to settle on a new kind of target: tracking found
 /// again after a loss, or the switch from relative to absolute placement.
 const EASE: Duration = Duration::from_millis(800);
+
+/// How long the view must stay untouched by the host after a POV edit before
+/// head tracking takes it back.
+const HOST_EDIT_HOLD: Duration = Duration::from_secs(2);
 
 /// Head positions absolute placement accepts, in the cabinet frame (mm). A
 /// head outside this box is not a player at the lockbar — or the cabinet
@@ -419,6 +430,8 @@ extern "C" fn on_game_start(_msg_id: u32, _context: *mut c_void, _data: *mut c_v
                     ease: None,
                     was_lost: true,
                     was_absolute: false,
+                    last_written: None,
+                    host_edit_at: None,
                 });
                 // A continuously moving camera invalidates VPX's static
                 // prerender pass — disable it like the in-game POV page does.
@@ -611,6 +624,33 @@ fn apply_pose_to_view() {
     // SAFETY: `view` is a valid out-pointer; getter follows the FFI contract.
     unsafe { getter(&raw mut view) };
 
+    // The host moved the view itself: someone is adjusting the POV or the
+    // player position in the in-game settings. Fighting them every frame is
+    // what made the view go wild, so step aside: their view becomes the
+    // authored one, and tracking waits until the edits stop.
+    let host_view = [view.viewX, view.viewY, view.viewZ];
+    let host_edited = game
+        .last_written
+        .is_some_and(|w| w.iter().zip(host_view).any(|(a, b)| (a - b).abs() > 1e-3));
+    if host_edited {
+        if game.host_edit_at.is_none() {
+            info!("view changed by the host: head tracking holds off while it is edited");
+        }
+        game.host_edit_at = Some(Instant::now());
+        if let Some(b) = game.baseline.as_mut() {
+            b.view_xyz = host_view;
+        }
+        game.applied = [0.0; 3];
+    }
+    if let Some(at) = game.host_edit_at {
+        if at.elapsed() < HOST_EDIT_HOLD {
+            game.last_written = Some(host_view);
+            return;
+        }
+        game.host_edit_at = None;
+        game.ease = Some((Instant::now(), game.applied));
+    }
+
     // Read the live config every frame. The lock is uncontended (only the
     // VPX settings UI ever takes a write lock, and that's rare), so this
     // is essentially a memcpy.
@@ -726,6 +766,7 @@ fn apply_pose_to_view() {
 
     // SAFETY: setter follows the FFI contract; we own `view`.
     unsafe { setter(&raw mut view) };
+    game.last_written = Some([view.viewX, view.viewY, view.viewZ]);
 }
 
 /// The rotation VPX's `SetViewPosFromPlayerPosition` applies between the
