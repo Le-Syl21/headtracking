@@ -318,6 +318,15 @@ fn window_icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(buf, info.width, info.height).ok()
 }
 
+/// Largest texture side egui is told it may use.
+///
+/// egui sizes its font atlas to the full width the driver advertises, which
+/// is 16384 on most desktop GPUs. On Windows 10 with an AMD driver, an atlas
+/// that wide uploads without error and samples as empty: every label
+/// vanished while the images, all far smaller, drew fine. Nothing in the demo
+/// needs more than this.
+const MAX_EGUI_TEXTURE_SIDE: usize = 4096;
+
 struct GlutinWindowContext {
     window: winit::window::Window,
     gl_context: glutin::context::PossiblyCurrentContext,
@@ -1290,7 +1299,7 @@ impl winit::application::ApplicationHandler for DemoShell {
             event_loop,
             None,
             event_loop.system_theme(),
-            Some(painter.max_texture_side()),
+            Some(painter.max_texture_side().min(MAX_EGUI_TEXTURE_SIDE)),
         );
 
         // The whole rotation/cursor integration: register the plugin once. It
