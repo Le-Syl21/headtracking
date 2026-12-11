@@ -29,6 +29,11 @@ struct PluginState {
     vpx_api: *mut VPXPluginAPI,
     /// Per-user preference path (`VPinballX.ini` home), copied out of
     /// `GetVpxInfo` at load time (host strings are copied immediately).
+    // Read only by the camera-pose code, which needs a tracker backend.
+    #[cfg_attr(
+        not(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam")),
+        allow(dead_code)
+    )]
     pref_path: Option<std::path::PathBuf>,
     /// Reserved for cross-thread API calls (`RunOnMainThread`, `SendMsg`).
     #[allow(dead_code)]

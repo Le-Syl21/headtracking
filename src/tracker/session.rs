@@ -322,7 +322,7 @@ fn open_kinect_v2(_device_index: usize) -> Result<Box<dyn HeadTracker>, SpawnErr
     Ok(Box::new(b))
 }
 #[cfg(not(feature = "kinect-v2"))]
-fn open_kinect_v2(_: usize, _: bool) -> Result<Box<dyn HeadTracker>, SpawnError> {
+fn open_kinect_v2(_: usize) -> Result<Box<dyn HeadTracker>, SpawnError> {
     Err(SpawnError::BackendNotCompiled("kinect-v2"))
 }
 

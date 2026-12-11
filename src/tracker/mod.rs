@@ -107,6 +107,7 @@ pub trait HeadTracker: Send {
     /// The anchor detector carries one model per stream. A backend that gets
     /// this wrong feeds a model the distribution it was not trained on, which
     /// is the failure the split exists to prevent.
+    #[cfg(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam"))]
     fn calibration_stream(&self) -> anchor::Stream {
         anchor::Stream::Colour
     }
