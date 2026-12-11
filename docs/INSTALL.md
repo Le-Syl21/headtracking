@@ -69,6 +69,7 @@ VPX scans `plugins/<id>/plugin.cfg` to discover plugins.
    Backend         = 0     ; 0=Auto (Kinect v2 → v1 → Webcam), 1=Kinect v2, 2=Kinect v1, 3=Webcam
    DeviceIndex     = 0     ; which webcam — the in-game dropdown shows real device names
    AbsolutePlacement = 1   ; place the view from your real head position (see below); 0 = relative
+   Notifications   = 0     ; on-screen messages: 0=All, 1=Errors only, 2=Off (finished cabinet)
    Gain            = 1.0   ; multiplier on the head-motion delta (0.5 is a good cab start)
    GainX           = 1.0   ; per-axis trims multiplying Gain (0.0–3.0): left/right
    GainY           = 1.0   ; up/down
@@ -480,6 +481,7 @@ dossier — VPX scanne `plugins/<id>/plugin.cfg` pour découvrir les plugins.
    Backend         = 0     ; 0=Auto (Kinect v2 → v1 → Webcam), 1=Kinect v2, 2=Kinect v1, 3=Webcam
    DeviceIndex     = 0     ; quelle webcam — la dropdown in-game affiche les vrais noms
    AbsolutePlacement = 1   ; place la vue d'après la vraie position de la tête (voir plus bas) ; 0 = relatif
+   Notifications   = 0     ; messages à l'écran : 0=Tous, 1=Erreurs seulement, 2=Aucun (borne finie)
    Gain            = 1.0   ; multiplicateur sur le delta tête (0.5 = bon départ sur cab)
    GainX           = 1.0   ; correctifs par axe multipliant Gain (0.0–3.0) : gauche/droite
    GainY           = 1.0   ; haut/bas

@@ -521,11 +521,8 @@ fn apply_pose_to_view() {
     if let Some(fault) = PENDING_FAULT.lock().take() {
         // SAFETY: API pointer valid for the plugin session.
         let vpx = unsafe { &*vpx_api_ptr };
-        if let Some(note) = fault_note(fault)
-            && let Some(notify) = vpx.PushNotification
-        {
-            // SAFETY: NUL-terminated CString kept alive across the call.
-            unsafe { notify(note.as_ptr(), STARTUP_NOTE_MS) };
+        if let Some(note) = fault_note(fault) {
+            notify(vpx, &note, STARTUP_NOTE_MS, true);
         }
     }
 
@@ -559,11 +556,8 @@ fn apply_pose_to_view() {
 
     // One-shot startup notification (built at game start). Long enough to
     // read the setup reminders without pausing the game.
-    if let Some(note) = game.pending_note.take()
-        && let Some(notify) = vpx.PushNotification
-    {
-        // SAFETY: NUL-terminated CString kept alive across the call.
-        unsafe { notify(note.as_ptr(), STARTUP_NOTE_MS) };
+    if let Some(note) = game.pending_note.take() {
+        notify(vpx, &note, STARTUP_NOTE_MS, false);
     }
 
     // Camera-pose notification, once the tracker thread's RGB anchor
@@ -580,10 +574,8 @@ fn apply_pose_to_view() {
         game.cab = locate_cab(game.tracker.backend_name(), &calib);
         if let Some(note) =
             camera_pose_note(game.tracker.backend_name(), &calib, view.screenInclination)
-            && let Some(notify) = vpx.PushNotification
         {
-            // SAFETY: NUL-terminated CString kept alive across the call.
-            unsafe { notify(note.as_ptr(), STARTUP_NOTE_MS) };
+            notify(vpx, &note, STARTUP_NOTE_MS, false);
         }
     }
 
@@ -599,10 +591,7 @@ fn apply_pose_to_view() {
         game.tracker.reset_filter();
         game.recentered_this_hold = true;
         info!("lockbar long-press: head-tracking recentered");
-        if let Some(notify) = vpx.PushNotification {
-            // SAFETY: static NUL-terminated message, length per contract.
-            unsafe { notify(c"Head tracking recentered".as_ptr(), 2000) };
-        }
+        notify(vpx, c"Head tracking recentered", 2000, false);
     }
 
     let pose = game.tracker.latest_pose();
@@ -687,18 +676,15 @@ fn apply_pose_to_view() {
             view_mode = view.viewMode,
             "tracker baseline captured"
         );
-        if ViewMode::from_i32(view.viewMode) != ViewMode::Window
-            && let Some(notify) = vpx.PushNotification
-        {
+        if ViewMode::from_i32(view.viewMode) != ViewMode::Window {
             // Camera/Legacy translate the whole render — the table slides on
             // the screen. True in-table parallax needs the Window layout.
-            // SAFETY: static NUL-terminated string.
-            unsafe {
-                notify(
-                    c"Head tracking: set this table's POV layout to 'Window' for true in-table parallax".as_ptr(),
-                    8000,
-                )
-            };
+            notify(
+                vpx,
+                c"Head tracking: set this table's POV layout to 'Window' for true in-table parallax",
+                8000,
+                true,
+            );
         }
         return;
     };
@@ -832,6 +818,19 @@ fn restore_static_prerendering(vpx_ptr: *mut VPXPluginAPI) {
     if let Some(disable) = unsafe { (*vpx_ptr).DisableStaticPrerendering } {
         // SAFETY: plain int argument per the FFI contract.
         unsafe { disable(0) };
+    }
+}
+
+/// Shows `note` on the playfield for `ms` milliseconds, unless the
+/// `Notifications` setting hides this kind of message.
+fn notify(vpx: &VPXPluginAPI, note: &std::ffi::CStr, ms: i32, is_error: bool) {
+    if !config::current().notifications.shows(is_error) {
+        return;
+    }
+    if let Some(push) = vpx.PushNotification {
+        // SAFETY: NUL-terminated string kept alive across the call; the API
+        // is live for the plugin session.
+        unsafe { push(note.as_ptr(), ms) };
     }
 }
 

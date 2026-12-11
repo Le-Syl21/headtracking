@@ -63,6 +63,46 @@ impl BackendKind {
     }
 }
 
+/// Which on-screen messages the plugin shows on the playfield.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationLevel {
+    /// Everything: the startup summary, the camera pose, recenter
+    /// confirmations and problems.
+    All,
+    /// Only problems: a lost or missing camera, a table whose layout cannot
+    /// give parallax.
+    Errors,
+    /// Nothing, for a finished cabinet.
+    Off,
+}
+
+impl NotificationLevel {
+    fn from_i32(v: i32) -> Self {
+        match v {
+            1 => Self::Errors,
+            2 => Self::Off,
+            _ => Self::All,
+        }
+    }
+    fn to_i32(self) -> i32 {
+        match self {
+            Self::All => 0,
+            Self::Errors => 1,
+            Self::Off => 2,
+        }
+    }
+
+    /// Whether a message of this kind is shown at this level.
+    #[must_use]
+    pub fn shows(self, is_error: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Errors => is_error,
+            Self::Off => false,
+        }
+    }
+}
+
 /// The one smoothing knob, as presets rather than raw One-Euro parameters
 /// (the BAM lesson: one comprehensible control). Each preset maps to
 /// per-axis parameters via [`Config::one_euro_params`]; Z always gets a
@@ -133,6 +173,8 @@ pub struct Config {
     /// live anchor calibration has located the camera. Off, or until then,
     /// the view follows head movement relative to the authored POV.
     pub absolute_placement: bool,
+    /// Which messages show on the playfield.
+    pub notifications: NotificationLevel,
     /// Manual webcam focal length in pixels; `0` = automatic (nominal
     /// focal now, playfield-rectangle homography when it lands).
     pub webcam_focal_px: f32,
@@ -220,6 +262,7 @@ impl Default for Config {
             invert_y: false,
             invert_z: false,
             absolute_placement: true,
+            notifications: NotificationLevel::All,
             webcam_focal_px: 0.0,
             baseline_offset_x_mm: 0.0,
             baseline_offset_y_mm: 0.0,
@@ -243,6 +286,7 @@ static CONFIG: RwLock<Config> = RwLock::new(Config {
     invert_y: false,
     invert_z: false,
     absolute_placement: true,
+    notifications: NotificationLevel::All,
     webcam_focal_px: 0.0,
     baseline_offset_x_mm: 0.0,
     baseline_offset_y_mm: 0.0,
@@ -322,6 +366,12 @@ unsafe extern "C" fn set_smoothing_catch_up(v: f32) {
     rw!().smoothing_catch_up = v;
 }
 
+unsafe extern "C" fn get_notifications() -> c_int {
+    current().notifications.to_i32()
+}
+unsafe extern "C" fn set_notifications(v: c_int) {
+    rw!().notifications = NotificationLevel::from_i32(v);
+}
 unsafe extern "C" fn get_smoothing() -> c_int {
     current().smoothing.to_i32()
 }
@@ -407,6 +457,13 @@ static BACKEND_VALUES: EnumValues<5> = EnumValues([
     c"Kinect v2".as_ptr(),
     c"Kinect v1".as_ptr(),
     c"Webcam".as_ptr(),
+    std::ptr::null(),
+]);
+
+static NOTIFICATION_VALUES: EnumValues<4> = EnumValues([
+    c"All".as_ptr(),
+    c"Errors only".as_ptr(),
+    c"Off".as_ptr(),
     std::ptr::null(),
 ]);
 
@@ -660,6 +717,17 @@ pub unsafe fn register_settings(api: &MsgPluginAPI, endpoint_id: u32, webcam_nam
             get_absolute_placement,
             set_absolute_placement,
         ),
+        make_int_setting(
+            c"Notifications",
+            c"On-screen messages",
+            c"What the plugin shows on the playfield. All: the startup summary, the camera pose, recenter confirmations and problems. Errors only: just a lost or missing camera, or a table that needs the Window layout. Off: nothing, for a finished cabinet.",
+            0,
+            2,
+            NotificationLevel::All.to_i32(),
+            NOTIFICATION_VALUES.0.as_ptr().cast_mut(),
+            get_notifications,
+            set_notifications,
+        ),
         make_bool_setting(
             c"InvertX",
             c"Invert X (left/right)",
@@ -739,6 +807,18 @@ pub unsafe fn register_settings(api: &MsgPluginAPI, endpoint_id: u32, webcam_nam
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_levels_filter_by_kind() {
+        use NotificationLevel::{All, Errors, Off};
+        assert!(All.shows(false) && All.shows(true));
+        assert!(!Errors.shows(false) && Errors.shows(true));
+        assert!(!Off.shows(false) && !Off.shows(true));
+        for level in [All, Errors, Off] {
+            assert_eq!(NotificationLevel::from_i32(level.to_i32()), level);
+        }
+        assert_eq!(Config::default().notifications, All);
+    }
 
     /// Every preset keeps the same per-axis shape: up/down is calmer than
     /// left/right, near/far calmer still. If a preset ever flattens, the
