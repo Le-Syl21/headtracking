@@ -237,10 +237,16 @@ Full install / VPX config / per-OS Kinect setup: **[`docs/INSTALL.md`](docs/INST
 
 ### Install into VPX
 
-Drop the built library into VPX's (10.8.1+) plugin folder:
+Drop the built library into your per-user plugin folder on VPX 10.9
+(`%AppData%\VPinballX\10.9\plugins\headtracking\` on Windows,
+`~/.local/share/VPinballX/10.9/plugins/headtracking/` on Linux,
+`~/Library/Application Support/VPinballX/10.9/plugins/headtracking/` on
+macOS), which survives a VPX update; delete any old copy in
+`<VPX_install>/plugins/`, which would win. On 10.8, use
+`<VPX_install>/plugins/headtracking/`.
 
 ```
-<VPX_install>/plugins/headtracking/
+.../plugins/headtracking/
 ├── plugin.cfg
 ├── headtracking.dll          # Windows
 ├── libheadtracking.so        # Linux

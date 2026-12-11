@@ -37,11 +37,23 @@ supported too. Building a **minicab**? See the dedicated
 
 Grab the binary for your OS from the
 [Releases page](https://github.com/Le-Syl21/headtracking/releases) (builds
-come from release tags only; a push to `main` builds nothing). Drop it into
-VPX's plugin folder:
+come from release tags only; a push to `main` builds nothing). On VPX 10.9,
+drop it into your **per-user** plugin folder, which survives a VPX update or
+reinstall (create the `plugins` folder if it is missing):
+
+| OS | Folder |
+|---|---|
+| Windows | `%AppData%\VPinballX\10.9\plugins\headtracking\` |
+| Linux | `~/.local/share/VPinballX/10.9/plugins/headtracking/` |
+| macOS | `~/Library/Application Support/VPinballX/10.9/plugins/headtracking/` |
+
+VPX looks in its own `plugins` folder first and keeps the first copy it
+finds, so **delete any old `<VPX_install>/plugins/headtracking/`**, or it
+silently wins over the new one. On VPX 10.8, use `<VPX_install>/plugins/`
+instead (10.8 has no per-user plugin folder).
 
 ```
-<VPX_install>/plugins/headtracking/
+.../plugins/headtracking/
 ├── plugin.cfg
 ├── headtracking.dll          # Windows
 ├── libheadtracking.so        # Linux (x86_64 or aarch64)
@@ -449,10 +461,23 @@ aussi pleinement supportées. Vous montez un **minicab** ? Voir les
 Récupérer le binaire correspondant à votre OS depuis la
 [page Releases](https://github.com/Le-Syl21/headtracking/releases) (les builds
 viennent uniquement des tags de release ; un push sur `main` ne compile rien).
-Puis le déposer dans le dossier des plugins de votre install VPX :
+Avec VPX 10.9, le déposer dans votre dossier de plugins **par utilisateur**,
+qui survit à une mise à jour ou une réinstallation de VPX (créer le dossier
+`plugins` s'il n'existe pas) :
+
+| OS | Dossier |
+|---|---|
+| Windows | `%AppData%\VPinballX\10.9\plugins\headtracking\` |
+| Linux | `~/.local/share/VPinballX/10.9/plugins/headtracking/` |
+| macOS | `~/Library/Application Support/VPinballX/10.9/plugins/headtracking/` |
+
+VPX regarde d'abord son propre dossier `plugins` et garde la première copie
+trouvée : **supprimez tout ancien `<VPX_install>/plugins/headtracking/`**,
+sinon il passe devant le nouveau sans prévenir. Avec VPX 10.8, utiliser
+`<VPX_install>/plugins/` (la 10.8 n'a pas de dossier par utilisateur).
 
 ```
-<VPX_install>/plugins/headtracking/
+.../plugins/headtracking/
 ├── plugin.cfg
 ├── headtracking.dll          # Windows
 ├── libheadtracking.so        # Linux (x86_64 ou aarch64)
