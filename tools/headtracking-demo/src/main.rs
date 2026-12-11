@@ -1130,6 +1130,8 @@ struct DemoShell {
     /// CPU copy of every egui texture, so partial updates reach the GPU as
     /// whole uploads (see [`merge_texture_delta`]).
     texture_mirror: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
+    /// Frames painted so far, until the font atlas check has run.
+    frames_until_atlas_check: u32,
     /// Lazily created the first frame the parallax window is enabled.
     parallax: Option<ParallaxScene>,
     /// When the next animation frame is due. The camera feed only produces new
@@ -1154,6 +1156,7 @@ impl DemoShell {
             egui_winit: None,
             painter: None,
             texture_mirror: HashMap::new(),
+            frames_until_atlas_check: ATLAS_CHECK_AFTER_FRAMES,
             parallax: None,
             next_frame_at: Instant::now(),
         }
@@ -1249,6 +1252,12 @@ impl DemoShell {
             gl.clear(glow::COLOR_BUFFER_BIT);
         }
         painter.paint_primitives(physical_dimensions, full_output.pixels_per_point, &clipped);
+        if self.frames_until_atlas_check > 0 {
+            self.frames_until_atlas_check -= 1;
+            if self.frames_until_atlas_check == 0 {
+                check_font_atlas(self.gl.as_ref().unwrap(), painter, &self.texture_mirror);
+            }
+        }
         for id in &full_output.textures_delta.free {
             painter.free_texture(*id);
             self.texture_mirror.remove(id);
@@ -1284,6 +1293,7 @@ impl winit::application::ApplicationHandler for DemoShell {
             })
         };
         let gl = Arc::new(gl);
+        log_gl_driver(&gl);
         gl_window.window().set_visible(true);
         // Borderless fullscreen on the current monitor — the demo runs on a
         // dedicated (rotated) pincab screen, so it should own it.
@@ -9857,6 +9867,86 @@ fn load_thumb(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
 /// Apply `delta` to the CPU copy of texture `id` and return a delta that
 /// replaces the whole texture. A patch on a texture we never saw whole is
 /// passed through unchanged (egui always sends the full image first).
+/// Frames to paint before [`check_font_atlas`] runs: about two seconds,
+/// enough for the first screen's labels to have put their glyphs in the atlas.
+const ATLAS_CHECK_AFTER_FRAMES: u32 = 60;
+
+/// Log which GPU and OpenGL driver the demo got. A report of missing labels or
+/// a black window is triaged from this line first.
+fn log_gl_driver(gl: &glow::Context) {
+    use glow::HasContext as _;
+    // SAFETY: plain string queries on the current GL context, UI thread.
+    let (vendor, renderer, version, glsl) = unsafe {
+        (
+            gl.get_parameter_string(glow::VENDOR),
+            gl.get_parameter_string(glow::RENDERER),
+            gl.get_parameter_string(glow::VERSION),
+            gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION),
+        )
+    };
+    info!(vendor, renderer, version, glsl, "OpenGL driver");
+}
+
+/// Read egui's font atlas back from the GPU once and compare it with the copy
+/// we uploaded.
+///
+/// A Windows 10 + AMD Radeon cabinet shows every widget fill but no label,
+/// even with whole-texture uploads and a 4096 px atlas. Fills and glyphs come
+/// from this same texture, so the readback says which half is broken: glyphs
+/// missing on the GPU means the driver lost the upload, glyphs present means
+/// the upload is fine and the sampling is wrong.
+fn check_font_atlas(
+    gl: &glow::Context,
+    painter: &egui_glow::Painter,
+    mirror: &HashMap<egui::TextureId, Arc<egui::ColorImage>>,
+) {
+    use glow::HasContext as _;
+    let id = egui::TextureId::default();
+    let (Some(cpu), Some(texture)) = (mirror.get(&id), painter.texture(id)) else {
+        warn!("font atlas check: no font texture uploaded yet");
+        return;
+    };
+    let [w, h] = cpu.resolution();
+    let mut gpu = vec![0u8; w * h * 4];
+    // SAFETY: reads level 0 of a texture this context owns into a buffer of
+    // exactly w*h RGBA8 texels, on the UI thread with the context current.
+    let error = unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+        gl.get_tex_image(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(&mut gpu)),
+        );
+        gl.get_error()
+    };
+    let cpu_lit = cpu.pixels().iter().filter(|c| c.a() > 0).count();
+    let (texels, _) = gpu.as_chunks::<4>();
+    let gpu_lit = texels.iter().filter(|c| c[3] > 0).count();
+    let differ = cpu
+        .pixels()
+        .iter()
+        .zip(texels)
+        .filter(|(c, g)| c.to_array() != **g)
+        .count();
+    if error != glow::NO_ERROR {
+        warn!(error, "font atlas check: the driver refused the readback");
+    } else if differ == 0 {
+        info!(w, h, lit = cpu_lit, "font atlas check: GPU copy matches");
+    } else {
+        warn!(
+            w,
+            h,
+            cpu_lit,
+            gpu_lit,
+            differ,
+            "font atlas check: the GPU copy differs from what was uploaded"
+        );
+    }
+}
+
 fn merge_texture_delta(
     mirror: &mut HashMap<egui::TextureId, Arc<egui::ColorImage>>,
     id: egui::TextureId,
