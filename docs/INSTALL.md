@@ -52,6 +52,12 @@ finds, so **delete any old `<VPX_install>/plugins/headtracking/`**, or it
 silently wins over the new one. On VPX 10.8, use `<VPX_install>/plugins/`
 instead (10.8 has no per-user plugin folder).
 
+From 0.0.46 the plugin does it for you: started from `<VPX_install>/plugins/`
+on VPX 10.9, it copies itself to the per-user folder (or, when a copy is
+already there, steps aside) by renaming its own `plugin.cfg` to
+`plugin.cfg.disabled`, and says so on screen. The new location is used from
+the next VPX start.
+
 ```
 .../plugins/headtracking/
 ├── plugin.cfg
@@ -475,6 +481,12 @@ VPX regarde d'abord son propre dossier `plugins` et garde la première copie
 trouvée : **supprimez tout ancien `<VPX_install>/plugins/headtracking/`**,
 sinon il passe devant le nouveau sans prévenir. Avec VPX 10.8, utiliser
 `<VPX_install>/plugins/` (la 10.8 n'a pas de dossier par utilisateur).
+
+À partir de la 0.0.46, le plugin le fait tout seul : lancé depuis
+`<VPX_install>/plugins/` avec VPX 10.9, il se recopie dans le dossier par
+utilisateur (ou, si une copie s'y trouve déjà, s'efface) en renommant son
+propre `plugin.cfg` en `plugin.cfg.disabled`, et l'indique à l'écran. Le
+nouvel emplacement sert dès le prochain lancement de VPX.
 
 ```
 .../plugins/headtracking/

@@ -57,6 +57,10 @@ unsafe impl Send for PluginState {}
 
 static STATE: Mutex<Option<PluginState>> = Mutex::new(None);
 
+/// What the plugin-folder check at load did, for the first game start:
+/// the note and whether it asks the player to act (an error-level note).
+static RELOCATE_NOTE: Mutex<Option<(std::ffi::CString, bool)>> = Mutex::new(None);
+
 /// Live tracker for the current game session. `Some` between `OnGameStart`
 /// and `OnGameEnd`, otherwise `None`.
 struct GameSession {
@@ -280,6 +284,15 @@ unsafe fn do_load(session_id: u32, host_ptr: *const MsgPluginAPI) -> Result<(), 
         host_native_path(info.prefPath)
     };
     info!(?pref_path, "host preference path");
+
+    // Leave VPX's own plugins folder for the per-user one (VPX 10.9+), so a
+    // VPX update does not wipe the plugin and an old copy there does not
+    // hide a newer one. Shown at the first game start.
+    if let (Some(dir), Some(prefs)) = (own_dir(), pref_path.as_deref()) {
+        let outcome = super::relocate::relocate(&dir, prefs);
+        info!(?dir, ?outcome, "plugin folder check");
+        *RELOCATE_NOTE.lock() = relocate_note(&outcome);
+    }
 
     // Wire the tracing → VPX console bridge as soon as MsgPluginAPI is
     // available. From this point on every `info!` / `warn!` / `error!`
@@ -559,6 +572,9 @@ fn apply_pose_to_view() {
     if let Some(note) = game.pending_note.take() {
         notify(vpx, &note, STARTUP_NOTE_MS, false);
     }
+    if let Some((note, needs_action)) = RELOCATE_NOTE.lock().take() {
+        notify(vpx, &note, STARTUP_NOTE_MS, needs_action);
+    }
 
     // Camera-pose notification, once the tracker thread's RGB anchor
     // calibration lands (a few seconds into the game, or never).
@@ -832,6 +848,38 @@ fn notify(vpx: &VPXPluginAPI, note: &std::ffi::CStr, ms: i32, is_error: bool) {
         // is live for the plugin session.
         unsafe { push(note.as_ptr(), ms) };
     }
+}
+
+/// The player-facing wording for what the plugin-folder check did, and
+/// whether the player has to act.
+fn relocate_note(outcome: &super::relocate::Outcome) -> Option<(std::ffi::CString, bool)> {
+    use super::relocate::Outcome;
+    let (text, needs_action) = match outcome {
+        Outcome::Nothing => return None,
+        Outcome::Moved { to } => (
+            format!(
+                "Head tracking moved to your plugin folder {} so VPX updates keep it. Active from the next VPX start.",
+                to.display()
+            ),
+            false,
+        ),
+        Outcome::OldCopyDisabled { kept } => (
+            format!(
+                "An old Head tracking copy in VPX's plugins folder was hiding the one in {}. It is disabled: restart VPX to use the new one.",
+                kept.display()
+            ),
+            true,
+        ),
+        Outcome::NeedsManualMove { from, to, why } => (
+            format!(
+                "Head tracking: move {} to {} so VPX updates keep it ({why}).",
+                from.display(),
+                to.display()
+            ),
+            true,
+        ),
+    };
+    std::ffi::CString::new(text).ok().map(|c| (c, needs_action))
 }
 
 /// The player-facing wording for a [`TrackingFault`].
@@ -1147,6 +1195,74 @@ enum LoadError {
     NoVpxApi(&'static str),
     #[error("unsupported VPX plugin API: {0}")]
     Api(#[from] AdoptError),
+}
+
+/// The folder of the loaded plugin library.
+fn own_dir() -> Option<std::path::PathBuf> {
+    own_library_path()?.parent().map(std::path::Path::to_owned)
+}
+
+#[cfg(unix)]
+fn own_library_path() -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    #[repr(C)]
+    struct DlInfo {
+        dli_fname: *const std::ffi::c_char,
+        dli_fbase: *mut std::ffi::c_void,
+        dli_sname: *const std::ffi::c_char,
+        dli_saddr: *mut std::ffi::c_void,
+    }
+    unsafe extern "C" {
+        fn dladdr(addr: *const std::ffi::c_void, info: *mut DlInfo) -> i32;
+    }
+    let mut info = DlInfo {
+        dli_fname: std::ptr::null(),
+        dli_fbase: std::ptr::null_mut(),
+        dli_sname: std::ptr::null(),
+        dli_saddr: std::ptr::null_mut(),
+    };
+    // SAFETY: any address inside this library is valid for dladdr; `info`
+    // is a valid out-pointer.
+    let ok = unsafe { dladdr(own_dir as *const std::ffi::c_void, &raw mut info) };
+    if ok == 0 || info.dli_fname.is_null() {
+        return None;
+    }
+    // SAFETY: dladdr returned a NUL-terminated path owned by the loader.
+    let bytes = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_bytes();
+    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+#[cfg(windows)]
+fn own_library_path() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut isize) -> i32;
+        fn GetModuleFileNameW(module: isize, name: *mut u16, size: u32) -> u32;
+    }
+    const FROM_ADDRESS: u32 = 0x4;
+    const UNCHANGED_REFCOUNT: u32 = 0x2;
+    let mut module = 0isize;
+    // SAFETY: FROM_ADDRESS takes any address inside the module; the
+    // refcount is left alone so nothing needs freeing.
+    let ok = unsafe {
+        GetModuleHandleExW(
+            FROM_ADDRESS | UNCHANGED_REFCOUNT,
+            own_dir as *const u16,
+            &raw mut module,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; 32768];
+    // SAFETY: `buf` holds `buf.len()` u16s.
+    let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+        &buf[..n],
+    )))
 }
 
 #[cfg(test)]
