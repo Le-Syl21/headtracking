@@ -303,7 +303,8 @@ impl BlazePose {
         // options: on failure the error hands the builder back, so an
         // unsupported option degrades to the default instead of aborting —
         // acceptable here since these knobs only affect CPU footprint.
-        let detector = Session::builder()?
+        let env = ort_env::shared()?;
+        let detector = Session::builder(&env)?
             .with_intra_threads(2)
             .unwrap_or_else(|e| e.recover())
             .with_inter_threads(1)
@@ -313,7 +314,7 @@ impl BlazePose {
             .with_inter_op_spinning(false)
             .unwrap_or_else(|e| e.recover())
             .commit_from_memory(DETECTOR_ONNX)?;
-        let landmark = Session::builder()?
+        let landmark = Session::builder(&env)?
             .with_intra_threads(2)
             .unwrap_or_else(|e| e.recover())
             .with_inter_threads(1)

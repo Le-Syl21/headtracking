@@ -6,7 +6,8 @@ publish = false
 description = "MediaPipe BlazePose (pose detection + 33 landmarks) via ONNX Runtime (ort)"
 
 [dependencies]
-ort = { version = "=2.0.0-rc.13", features = ["download-binaries"] }
+ort = { version = "=2.0.0-rc.15", features = ["download-binaries"] }
+ort-env = { path = "../ort-env" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 thiserror = "2"
 

@@ -10,6 +10,7 @@ members = [
     "crates/libusb-sys",
     "crates/anchor",
     "crates/blazepose",
+    "crates/ort-env",
     "crates/webcam",
     "tools/headtracking-demo",
 ]

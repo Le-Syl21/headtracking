@@ -260,7 +260,8 @@ impl AnchorDetector {
         // warmup anyway).
         // `.unwrap_or_else(|e| e.recover())`: ort's config idiom — a failed
         // option hands the builder back and degrades to the default.
-        let model = Session::builder()?
+        let env = ort_env::shared()?;
+        let model = Session::builder(&env)?
             .with_intra_threads(2)
             .unwrap_or_else(|e| e.recover())
             .with_inter_threads(1)

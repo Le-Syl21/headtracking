@@ -1,0 +1,9 @@
+[package]
+name = "ort-env"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The one ONNX Runtime environment of the process, shared by blazepose and anchor"
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", features = ["download-binaries"] }
