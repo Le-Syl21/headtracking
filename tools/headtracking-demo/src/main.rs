@@ -18,7 +18,7 @@
     windows_subsystem = "windows"
 )]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, IsTerminal as _, Write};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -317,15 +317,6 @@ fn window_icon() -> Option<winit::window::Icon> {
     buf.truncate(info.buffer_size());
     winit::window::Icon::from_rgba(buf, info.width, info.height).ok()
 }
-
-/// Largest texture side egui is told it may use.
-///
-/// egui sizes its font atlas to the full width the driver advertises, which
-/// is 16384 on most desktop GPUs. On Windows 10 with an AMD driver, an atlas
-/// that wide uploads without error and samples as empty: every label
-/// vanished while the images, all far smaller, drew fine. Nothing in the demo
-/// needs more than this.
-const MAX_EGUI_TEXTURE_SIDE: usize = 4096;
 
 struct GlutinWindowContext {
     window: winit::window::Window,
@@ -1127,11 +1118,6 @@ struct DemoShell {
     egui_ctx: egui::Context,
     egui_winit: Option<egui_winit::State>,
     painter: Option<egui_glow::Painter>,
-    /// CPU copy of every egui texture, so partial updates reach the GPU as
-    /// whole uploads (see [`merge_texture_delta`]).
-    texture_mirror: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
-    /// Frames painted so far, until the font atlas check has run.
-    frames_until_atlas_check: u32,
     /// Lazily created the first frame the parallax window is enabled.
     parallax: Option<ParallaxScene>,
     /// When the next animation frame is due. The camera feed only produces new
@@ -1155,8 +1141,6 @@ impl DemoShell {
             egui_ctx,
             egui_winit: None,
             painter: None,
-            texture_mirror: HashMap::new(),
-            frames_until_atlas_check: ATLAS_CHECK_AFTER_FRAMES,
             parallax: None,
             next_frame_at: Instant::now(),
         }
@@ -1231,17 +1215,9 @@ impl DemoShell {
         let painter = self.painter.as_mut().unwrap();
         // egui 0.36: several `ImageDelta` can be batched per texture id —
         // apply them in order.
-        //
-        // Every delta is resolved against a CPU copy of the texture and sent
-        // WHOLE. A Windows 10 + AMD Radeon cabinet showed every button with
-        // its fill but no label: fills sample the font atlas' first full
-        // upload, while glyphs arrive later as `glTexSubImage2D` patches —
-        // the suspect is a driver that drops those patches. Full deltas only
-        // cost an `Arc` clone; patches happen when new glyphs appear.
         for (id, image_deltas) in &full_output.textures_delta.set {
             for image_delta in image_deltas {
-                let whole = merge_texture_delta(&mut self.texture_mirror, *id, image_delta);
-                painter.set_texture(*id, &whole);
+                painter.set_texture(*id, image_delta);
             }
         }
         // SAFETY: glow calls on the current GL context, on the UI thread.
@@ -1252,15 +1228,8 @@ impl DemoShell {
             gl.clear(glow::COLOR_BUFFER_BIT);
         }
         painter.paint_primitives(physical_dimensions, full_output.pixels_per_point, &clipped);
-        if self.frames_until_atlas_check > 0 {
-            self.frames_until_atlas_check -= 1;
-            if self.frames_until_atlas_check == 0 {
-                check_font_atlas(self.gl.as_ref().unwrap(), painter, &self.texture_mirror);
-            }
-        }
         for id in &full_output.textures_delta.free {
             painter.free_texture(*id);
-            self.texture_mirror.remove(id);
         }
         // egui 0.36: a TexturesDelta dropped non-empty debug-asserts —
         // everything above has been applied, say so.
@@ -1309,7 +1278,7 @@ impl winit::application::ApplicationHandler for DemoShell {
             event_loop,
             None,
             event_loop.system_theme(),
-            Some(painter.max_texture_side().min(MAX_EGUI_TEXTURE_SIDE)),
+            Some(painter.max_texture_side()),
         );
 
         // The whole rotation/cursor integration: register the plugin once. It
@@ -9857,20 +9826,6 @@ fn load_thumb(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
     ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
 }
 
-/// Append tiny subset fonts to egui's fallback chain so a few glyphs the
-/// bundled fonts lack still render: ⏻ (U+23FB, power symbol — from Noto Sans
-/// Symbols 2) and 🪟 (U+1FA9F, a 2020-era emoji absent from egui's bundled
-/// NotoEmoji — from Noto Emoji). Both are subset to only the codepoints we use
-/// (~5 KB total), vendored in `assets/` so the build stays offline. Pushed to
-/// the end of each family, so they only kick in when nothing earlier covers the
-/// glyph.
-/// Apply `delta` to the CPU copy of texture `id` and return a delta that
-/// replaces the whole texture. A patch on a texture we never saw whole is
-/// passed through unchanged (egui always sends the full image first).
-/// Frames to paint before [`check_font_atlas`] runs: about two seconds,
-/// enough for the first screen's labels to have put their glyphs in the atlas.
-const ATLAS_CHECK_AFTER_FRAMES: u32 = 60;
-
 /// Log which GPU and OpenGL driver the demo got. A report of missing labels or
 /// a black window is triaged from this line first.
 fn log_gl_driver(gl: &glow::Context) {
@@ -9887,92 +9842,13 @@ fn log_gl_driver(gl: &glow::Context) {
     info!(vendor, renderer, version, glsl, "OpenGL driver");
 }
 
-/// Read egui's font atlas back from the GPU once and compare it with the copy
-/// we uploaded.
-///
-/// A Windows 10 + AMD Radeon cabinet shows every widget fill but no label,
-/// even with whole-texture uploads and a 4096 px atlas. Fills and glyphs come
-/// from this same texture, so the readback says which half is broken: glyphs
-/// missing on the GPU means the driver lost the upload, glyphs present means
-/// the upload is fine and the sampling is wrong.
-fn check_font_atlas(
-    gl: &glow::Context,
-    painter: &egui_glow::Painter,
-    mirror: &HashMap<egui::TextureId, Arc<egui::ColorImage>>,
-) {
-    use glow::HasContext as _;
-    let id = egui::TextureId::default();
-    let (Some(cpu), Some(texture)) = (mirror.get(&id), painter.texture(id)) else {
-        warn!("font atlas check: no font texture uploaded yet");
-        return;
-    };
-    let [w, h] = cpu.resolution();
-    let mut gpu = vec![0u8; w * h * 4];
-    // SAFETY: reads level 0 of a texture this context owns into a buffer of
-    // exactly w*h RGBA8 texels, on the UI thread with the context current.
-    let error = unsafe {
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-        gl.get_tex_image(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelPackData::Slice(Some(&mut gpu)),
-        );
-        gl.get_error()
-    };
-    let cpu_lit = cpu.pixels().iter().filter(|c| c.a() > 0).count();
-    let (texels, _) = gpu.as_chunks::<4>();
-    let gpu_lit = texels.iter().filter(|c| c[3] > 0).count();
-    let differ = cpu
-        .pixels()
-        .iter()
-        .zip(texels)
-        .filter(|(c, g)| c.to_array() != **g)
-        .count();
-    if error != glow::NO_ERROR {
-        warn!(error, "font atlas check: the driver refused the readback");
-    } else if differ == 0 {
-        info!(w, h, lit = cpu_lit, "font atlas check: GPU copy matches");
-    } else {
-        warn!(
-            w,
-            h,
-            cpu_lit,
-            gpu_lit,
-            differ,
-            "font atlas check: the GPU copy differs from what was uploaded"
-        );
-    }
-}
-
-fn merge_texture_delta(
-    mirror: &mut HashMap<egui::TextureId, Arc<egui::ColorImage>>,
-    id: egui::TextureId,
-    delta: &egui::epaint::ImageDelta,
-) -> egui::epaint::ImageDelta {
-    let egui::ImageData::Color(patch) = &delta.image;
-    let Some([x0, y0]) = delta.pos else {
-        mirror.insert(id, Arc::clone(patch));
-        return delta.clone();
-    };
-    let Some(image) = mirror.get_mut(&id) else {
-        return delta.clone();
-    };
-    let image = Arc::make_mut(image);
-    let [w, h] = image.resolution();
-    let [pw, ph] = patch.resolution();
-    let src = patch.pixels();
-    let dst = image.pixels_mut();
-    for row in 0..ph.min(h.saturating_sub(y0)) {
-        let n = pw.min(w.saturating_sub(x0));
-        let at = (y0 + row) * w + x0;
-        dst[at..at + n].copy_from_slice(&src[row * pw..row * pw + n]);
-    }
-    egui::epaint::ImageDelta::full(Arc::clone(&mirror[&id]), delta.options)
-}
-
+/// Append tiny subset fonts to egui's fallback chain so a few glyphs the
+/// bundled fonts lack still render: ⏻ (U+23FB, power symbol — from Noto Sans
+/// Symbols 2) and 🪟 (U+1FA9F, a 2020-era emoji absent from egui's bundled
+/// NotoEmoji — from Noto Emoji). Both are subset to only the codepoints we use
+/// (~5 KB total), vendored in `assets/` so the build stays offline. Pushed to
+/// the end of each family, so they only kick in when nothing earlier covers the
+/// glyph.
 fn install_extra_glyph_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontFamily};
     let mut fonts = egui::FontDefinitions::default();
@@ -10687,34 +10563,6 @@ mod tests {
             missing
         });
         assert!(missing.is_empty(), "glyphs missing: {missing:?}");
-    }
-
-    /// A patch lands in the CPU copy and comes out as a whole-texture delta
-    /// holding both the first upload and the patch.
-    #[test]
-    fn texture_patches_are_sent_whole() {
-        let id = egui::TextureId::Managed(0);
-        let opts = egui::TextureOptions::LINEAR;
-        let mut mirror = HashMap::new();
-        let base = egui::ColorImage::new([4, 3], vec![egui::Color32::WHITE; 12]);
-        let first = egui::epaint::ImageDelta::full(base, opts);
-        let out = merge_texture_delta(&mut mirror, id, &first);
-        assert!(out.pos.is_none());
-
-        let patch = egui::ColorImage::new([2, 2], vec![egui::Color32::RED; 4]);
-        let partial = egui::epaint::ImageDelta::partial([1, 1], patch, opts);
-        let out = merge_texture_delta(&mut mirror, id, &partial);
-        assert!(
-            out.pos.is_none(),
-            "a patch must reach the GPU as a full upload"
-        );
-        let egui::ImageData::Color(img) = &out.image;
-        assert_eq!(img.resolution(), [4, 3]);
-        let px = img.pixels();
-        assert_eq!(px[0], egui::Color32::WHITE);
-        assert_eq!(px[4 + 1], egui::Color32::RED);
-        assert_eq!(px[2 * 4 + 2], egui::Color32::RED);
-        assert_eq!(px[2 * 4 + 3], egui::Color32::WHITE);
     }
 
     /// A directory we can create and write in is accepted.
