@@ -18,22 +18,34 @@ anchor = { path = "../../crates/anchor" }
 webcam = { path = "../../crates/webcam" }
 headtracking = { path = "../.." }
 # Linear algebra for the parallax off-axis projection (Matrix4: column-major
-# storage → feeds glUniformMatrix4fv directly via as_slice).
+# storage → written as-is into the WGSL `mat4x4<f32>` uniform).
 nalgebra = "0.35"
-# Manual egui integration (winit + glutin + glow + egui_glow) instead of
-# eframe, so we can splice egui-rotate into the render loop: it rotates
-# raw_input before egui sees it and the tessellated primitives before the
-# paint — a seam eframe doesn't expose. Needed for the physically-rotated
-# pincab display (270° default, ⟳ button cycles 90°).
-egui = "0.38"
-egui_glow = "0.38"
+# Manual egui integration (winit + wgpu + egui-wgpu) instead of eframe, so
+# we can splice egui-rotate into the render loop: it rotates raw_input before
+# egui sees it and the tessellated primitives before the paint — a seam
+# eframe doesn't expose. Needed for the physically-rotated pincab display
+# (270° default, ⟳ button cycles 90°).
+#
+# wgpu, not OpenGL: each OS gets its native API (Direct3D 12, Vulkan, Metal)
+# instead of whatever OpenGL driver the machine happens to have. The backends
+# compiled in are chosen per OS below (see the `wgpu` entries); egui-wgpu's
+# own defaults would add GL everywhere, hence `default-features = false`.
+#
+# Fonts: since 0.38 egui bundles none unless asked (eframe asks, a manual
+# integration has to). Without them only the two glyph subsets of
+# `install_extra_glyph_fonts` existed and every label rendered blank — the
+# "no text" reports from 0.0.42 on. `monochrome_emoji_fonts` = the default
+# Latin fonts (`default_fonts`) plus the emoji fonts the toolbar icons (⚠ 📷
+# ⟳ …) were drawn with up to egui 0.37.
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+egui-wgpu = { version = "0.38", default-features = false, features = ["winit"] }
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 egui-rotate = { version = "5.0", features = ["software-cursor", "inspection"] }
-glutin = "0.32"
-glutin-winit = "0.5"
+# Blocks on egui-wgpu's async adapter/device setup, once at startup.
+pollster = "1"
 parking_lot = "0.13"
 # Lock-free single-slot publish of the latest captured frame from the capture
-# thread to the GL thread. Tiny, pure-Rust — keeps the zero-install/static goal.
+# thread to the UI thread. Tiny, pure-Rust — keeps the zero-install/static goal.
 arc-swap = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -60,6 +72,25 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 nusb = "0.2.7"
 egui_extras = "0.38"
+
+# wgpu backends per OS. Whatever is picked here is the whole list the demo can
+# ever run on; all of them load their system driver at runtime (d3d12.dll,
+# vulkan-1.dll / libvulkan.so.1, libEGL.so.1, Metal), so the binary still
+# ships no DLL of its own.
+# Windows: Direct3D 12 first (hardware, then the WARP software rasteriser
+# every Windows 10 ships), Vulkan when D3D12 is not usable. No GL on purpose:
+# Windows OpenGL drivers are the least maintained path (WARP always exists as
+# the last resort, so GL is never needed). Shaders are
+# compiled with FXC (d3dcompiler_47.dll, part of Windows) — no DXC to ship.
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
+# macOS: Metal.
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "metal"] }
+# Linux and other Unixes: Vulkan, with GL (EGL) as the fallback for machines
+# without a Vulkan driver — llvmpipe under Xvfb included.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "gles"] }
 
 [build-dependencies]
 # Embeds assets/icon.ico as the .exe icon on Windows; inert elsewhere.

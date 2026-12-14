@@ -18,7 +18,7 @@
     windows_subsystem = "windows"
 )]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, IsTerminal as _, Write};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -32,14 +32,12 @@ use egui::{
     self, Align, CentralPanel, Color32, ColorImage, ComboBox, Layout, Panel, Pos2, Rect, RichText,
     ScrollArea, Sense, Stroke, TextureHandle, Vec2,
 };
-// `glow` comes from `egui_glow`, which re-exports it (`pub use glow;`), rather
-// than being declared ourselves. Two crates naming the same GL bindings must
-// agree on the version or the types are different types — and the version is
-// egui's to choose, not ours. Taking it from there makes a mismatch
-// impossible instead of merely unlikely, and stops `cargo update` reporting a
-// glow bump we are not free to take.
-use egui_glow::glow;
 use egui_rotate::{Rotation, RotationPlugin, SoftwareCursor};
+// `wgpu` comes from `egui_wgpu`, which re-exports it (`pub use wgpu;`).
+// Our own `wgpu` entries in Cargo.toml only pick the backends per OS; the
+// version is egui's to choose, and naming it through egui-wgpu keeps the two
+// from ever disagreeing.
+use egui_wgpu::wgpu;
 use egui_winit::winit;
 use headtracking::plugin::logging::DEFAULT_LOG_FILTER;
 use nalgebra::Matrix4;
@@ -282,27 +280,27 @@ fn main() {
     // Poll, not Wait: the camera feed drives continuous repaints, and we
     // request_redraw at the end of every frame to keep it live.
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
-    let mut shell = DemoShell::new(App::new(logs));
+    let mut shell = DemoShell::new(App::new(logs), event_loop.owned_display_handle());
     if let Err(e) = event_loop.run_app(&mut shell) {
         error!(error = %e, "event loop failed");
         std::process::exit(1);
     }
-    // Exit without running `shell`'s destructors. Dropping the glutin
-    // surface/context calls `eglDestroySurface`, which segfaults inside the
-    // NVIDIA EGL-Wayland driver at teardown (invisible to the user — the
-    // window has already closed — but it leaves a core dump). GL resources
-    // are reclaimed by the OS on exit; the `exiting()` handler already ran
-    // egui/scene cleanup inside the event loop.
+    // Exit without running `shell`'s destructors. Tearing a GPU surface down
+    // after its window is gone has crashed inside drivers before (NVIDIA
+    // EGL-Wayland, in the OpenGL days) — invisible to the user, the window has
+    // already closed, but it leaves a core dump. GPU resources are reclaimed
+    // by the OS on exit; the `exiting()` handler already released the painter
+    // inside the event loop.
     std::process::exit(0);
 }
 
-// ===================================================== Window + GL plumbing
+// ===================================================== Window + GPU plumbing
 //
-// Manual winit + glutin + glow + egui_glow integration (instead of eframe)
-// so egui-rotate can splice into the render loop: it rotates `raw_input`
+// Manual winit + wgpu + egui-wgpu integration (instead of eframe) so
+// egui-rotate can splice into the render loop: it rotates `raw_input`
 // before egui sees it and the tessellated primitives before the paint —
-// a seam eframe doesn't expose. Window plumbing adapted from egui_glow's
-// `pure_glow` example via `egui-rotate/examples/rotated_demo.rs`.
+// a seam eframe doesn't expose. Window plumbing adapted from egui-rotate's
+// `examples/rotated_demo.rs`.
 
 /// The embedded webcam glyph (original artwork, drawn for this project) as
 /// the window/taskbar icon. `None` on a decode failure — a missing icon is
@@ -320,128 +318,137 @@ fn window_icon() -> Option<winit::window::Icon> {
 
 /// Largest texture side egui is told it may use.
 ///
-/// egui sizes its font atlas to the full width the driver advertises, which
-/// is 16384 on most desktop GPUs. On Windows 10 with an AMD driver, an atlas
-/// that wide uploads without error and samples as empty: every label
-/// vanished while the images, all far smaller, drew fine. Nothing in the demo
-/// needs more than this.
+/// egui sizes its font atlas to the full width the device advertises (16384
+/// on most desktop GPUs). Nothing in the demo needs more than this, and a
+/// smaller atlas is cheaper to upload.
 const MAX_EGUI_TEXTURE_SIDE: usize = 4096;
 
-struct GlutinWindowContext {
-    window: winit::window::Window,
-    gl_context: glutin::context::PossiblyCurrentContext,
-    gl_display: glutin::display::Display,
-    gl_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
+/// Create the (initially hidden) main window.
+fn create_window(event_loop: &winit::event_loop::ActiveEventLoop) -> Arc<winit::window::Window> {
+    let attributes = winit::window::WindowAttributes::default()
+        .with_resizable(true)
+        .with_inner_size(winit::dpi::PhysicalSize {
+            width: 1100u32,
+            height: 800u32,
+        })
+        .with_title("headtracking-demo")
+        .with_window_icon(window_icon())
+        .with_visible(false);
+    Arc::new(
+        event_loop
+            .create_window(attributes)
+            .expect("failed to create the window"),
+    )
 }
 
-impl GlutinWindowContext {
-    // SAFETY: standard glutin bring-up — the GL context/surface are built
-    // from the freshly created window's raw handle, which outlives them.
-    unsafe fn new(event_loop: &winit::event_loop::ActiveEventLoop) -> Self {
-        use glutin::context::NotCurrentGlContext as _;
-        use glutin::display::GetGlDisplay as _;
-        use glutin::display::GlDisplay as _;
-        use glutin::prelude::GlSurface as _;
-        use winit::raw_window_handle::HasWindowHandle as _;
+/// Rank of a wgpu backend on this OS, lower is preferred.
+///
+/// Windows: Direct3D 12, then Vulkan (GL is not even compiled in, see
+/// Cargo.toml). Linux: Vulkan, then GL. macOS: Metal is all there is.
+fn backend_rank(backend: wgpu::Backend) -> u8 {
+    match backend {
+        wgpu::Backend::Dx12 | wgpu::Backend::Metal => 0,
+        wgpu::Backend::Vulkan => 1,
+        wgpu::Backend::Gl => 2,
+        _ => 3,
+    }
+}
 
-        let winit_window_builder = winit::window::WindowAttributes::default()
-            .with_resizable(true)
-            .with_inner_size(winit::dpi::PhysicalSize {
-                width: 1100u32,
-                height: 800u32,
-            })
-            .with_title("headtracking-demo")
-            .with_window_icon(window_icon())
-            .with_visible(false);
+/// Pick the adapter to render with: any hardware GPU before a software
+/// rasteriser (WARP, llvmpipe, lavapipe), then the preferred backend of this
+/// OS, then a discrete GPU before an integrated one. Only adapters that can
+/// present to the window are considered. `WGPU_ADAPTER_NAME=<substring>`
+/// restricts the choice (e.g. `basic render` to force WARP), `WGPU_BACKEND`
+/// the backends enumerated.
+fn select_adapter(
+    adapters: &[wgpu::Adapter],
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, String> {
+    let wanted_name = std::env::var("WGPU_ADAPTER_NAME")
+        .ok()
+        .map(|n| n.to_lowercase());
+    let device_rank = |t: wgpu::DeviceType| match t {
+        wgpu::DeviceType::DiscreteGpu => 0u8,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other => 2,
+        wgpu::DeviceType::Cpu => 3,
+    };
+    for adapter in adapters {
+        info!(
+            adapter = %egui_wgpu::adapter_info_summary(&adapter.get_info()),
+            "GPU adapter available"
+        );
+    }
+    adapters
+        .iter()
+        .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+        .filter(|a| {
+            wanted_name
+                .as_ref()
+                .is_none_or(|n| a.get_info().name.to_lowercase().contains(n))
+        })
+        .min_by_key(|a| {
+            let info = a.get_info();
+            (
+                info.device_type == wgpu::DeviceType::Cpu,
+                backend_rank(info.backend),
+                device_rank(info.device_type),
+            )
+        })
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "no usable GPU adapter among {} found{}",
+                adapters.len(),
+                wanted_name
+                    .map(|n| format!(" (WGPU_ADAPTER_NAME={n})"))
+                    .unwrap_or_default()
+            )
+        })
+}
 
-        let config_template_builder = glutin::config::ConfigTemplateBuilder::new()
-            .prefer_hardware_accelerated(None)
-            .with_depth_size(0)
-            .with_stencil_size(0)
-            .with_transparency(false);
-
-        let (mut window, gl_config) = glutin_winit::DisplayBuilder::new()
-            .with_preference(glutin_winit::ApiPreference::FallbackEgl)
-            .with_window_attributes(Some(winit_window_builder.clone()))
-            .build(event_loop, config_template_builder, |mut it| {
-                it.next().expect("no GL config")
-            })
-            .expect("failed to create gl_config");
-
-        let gl_display = gl_config.display();
-        let raw_window_handle = window.as_ref().map(|w| w.window_handle().unwrap().as_raw());
-
-        let context_attributes =
-            glutin::context::ContextAttributesBuilder::new().build(raw_window_handle);
-        let fallback_context_attributes = glutin::context::ContextAttributesBuilder::new()
-            .with_context_api(glutin::context::ContextApi::Gles(None))
-            .build(raw_window_handle);
-        // SAFETY: creating a GL context from a valid display + config.
-        let not_current_gl_context = unsafe {
-            gl_display
-                .create_context(&gl_config, &context_attributes)
-                .unwrap_or_else(|_| {
-                    gl_display
-                        .create_context(&gl_config, &fallback_context_attributes)
-                        .expect("failed to create context")
-                })
-        };
-
-        let window = window.take().unwrap_or_else(|| {
-            glutin_winit::finalize_window(event_loop, winit_window_builder.clone(), &gl_config)
-                .expect("failed to finalize window")
-        });
-        let (w, h): (u32, u32) = window.inner_size().into();
-        let surface_attributes =
-            glutin::surface::SurfaceAttributesBuilder::<glutin::surface::WindowSurface>::new()
-                .build(
-                    window.window_handle().unwrap().as_raw(),
-                    NonZeroU32::new(w).unwrap_or(NonZeroU32::MIN),
-                    NonZeroU32::new(h).unwrap_or(NonZeroU32::MIN),
-                );
-        // SAFETY: surface attributes derive from the same valid window handle.
-        let gl_surface = unsafe {
-            gl_display
-                .create_window_surface(&gl_config, &surface_attributes)
-                .unwrap()
-        };
-        let gl_context = not_current_gl_context.make_current(&gl_surface).unwrap();
-        gl_surface
+/// egui-wgpu configuration: our adapter choice, no vsync, one frame queued.
+fn wgpu_configuration(
+    display: winit::event_loop::OwnedDisplayHandle,
+) -> egui_wgpu::WgpuConfiguration {
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::from_display_handle(display);
+    setup.native_adapter_selector = Some(Arc::new(select_adapter));
+    // FXC ships with Windows; DXC would be a DLL to ship (and `Auto` would
+    // pick up whichever dxcompiler.dll happens to be on the PATH).
+    setup
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .shader_compiler = wgpu::Dx12Compiler::Fxc;
+    egui_wgpu::WgpuConfiguration {
+        surface: egui_wgpu::SurfaceConfig {
             // No VSync — this is a real-time tracker; we don't want the render
             // loop (which also drives camera polling) quantised to 60/N by
             // vblanks. Uncapped so v2's heavier frames run at their true rate.
-            .set_swap_interval(&gl_context, glutin::surface::SwapInterval::DontWait)
-            .unwrap();
-
-        Self {
-            window,
-            gl_context,
-            gl_display,
-            gl_surface,
-        }
+            present_mode: wgpu::PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: Some(1),
+        },
+        wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+        ..Default::default()
     }
+}
 
-    fn window(&self) -> &winit::window::Window {
-        &self.window
-    }
-
-    fn resize(&self, size: winit::dpi::PhysicalSize<u32>) {
-        use glutin::surface::GlSurface as _;
-        self.gl_surface.resize(
-            &self.gl_context,
-            size.width.try_into().unwrap(),
-            size.height.try_into().unwrap(),
-        );
-    }
-
-    fn swap_buffers(&self) -> glutin::error::Result<()> {
-        use glutin::surface::GlSurface as _;
-        self.gl_surface.swap_buffers(&self.gl_context)
-    }
-
-    fn get_proc_address(&self, addr: &std::ffi::CStr) -> *const std::ffi::c_void {
-        use glutin::display::GlDisplay as _;
-        self.gl_display.get_proc_address(addr)
+/// Log which GPU, backend and driver the demo got. A report of missing labels
+/// or a black window is triaged from this line first.
+fn log_gpu_adapter(adapter: &wgpu::Adapter) {
+    let info = adapter.get_info();
+    info!(
+        backend = ?info.backend,
+        device_type = ?info.device_type,
+        name = %info.name,
+        driver = %info.driver,
+        driver_info = %info.driver_info,
+        vendor = format_args!("{:#06x}", info.vendor),
+        device = format_args!("{:#06x}", info.device),
+        "GPU adapter in use"
+    );
+    if info.device_type == wgpu::DeviceType::Cpu {
+        warn!("rendering on a software rasteriser — expect a higher CPU load");
     }
 }
 
@@ -457,35 +464,33 @@ const PX_FAR_MM: f32 = 4000.0;
 /// Nominal viewing distance — the eye's resting Z.
 const PX_DVIEW_MM: f32 = 600.0;
 
-/// Offscreen render target + GL resources for the parallax validation
-/// window (fish-tank VR). Owns an FBO (colour texture registered with
-/// egui's painter so egui-rotate rotates it for free, + depth renderbuffer),
-/// a minimal shader program, and the static scene geometry: a receding
-/// wireframe "shadow box" and a pinball-table diorama. Each
-/// frame it renders the scene with an *off-axis* projection derived from
-/// the supplied eye position (Kooima 2008), so moving the eye looks around
-/// the window edges. See `docs/parallax-validation-window.md`.
+/// Offscreen render target + GPU resources for the parallax validation
+/// window (fish-tank VR). Owns a colour texture (registered with egui's
+/// renderer so egui-rotate rotates it for free) and its depth buffer, the
+/// two pipelines (lines + triangles) of a minimal shader, and the static
+/// scene geometry: a receding wireframe "shadow box" and a pinball-table
+/// diorama. Each frame it renders the scene with an *off-axis* projection
+/// derived from the supplied eye position (Kooima 2008), so moving the eye
+/// looks around the window edges. See `docs/parallax-validation-window.md`.
 struct ParallaxScene {
-    fbo: glow::Framebuffer,
-    color: glow::Texture,
-    depth: glow::Renderbuffer,
-    size: (i32, i32),
-    /// egui handle to `color`, registered once. Stays valid across
-    /// [`Self::resize`] because that reallocates storage on the *same*
-    /// texture name rather than creating a new one.
-    tex_id: Option<egui::TextureId>,
-    /// Shader program (vertex applies the MVP, fragment passes the
-    /// per-vertex colour through) and its `u_mvp` uniform location.
-    program: glow::Program,
-    u_mvp: Option<glow::UniformLocation>,
-    /// Wireframe shadow box (`GL_LINES`) and the pinball diorama
-    /// (`GL_TRIANGLES`): a VAO + VBO each, plus the vertex count to draw.
-    box_vao: glow::VertexArray,
-    box_vbo: glow::Buffer,
-    box_count: i32,
-    pts_vao: glow::VertexArray,
-    pts_vbo: glow::Buffer,
-    pts_count: i32,
+    color: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    size: (u32, u32),
+    /// egui handle to `color`, registered once. [`Self::resize`] rebinds the
+    /// same id to the new texture, so the UI never sees it change.
+    tex_id: egui::TextureId,
+    /// Wireframe shadow box (line list) and pinball diorama (triangle list):
+    /// same shader, two primitive topologies.
+    lines_pipeline: wgpu::RenderPipeline,
+    tris_pipeline: wgpu::RenderPipeline,
+    /// The MVP matrix uniform and its bind group.
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    box_vbo: wgpu::Buffer,
+    box_count: u32,
+    pts_vbo: wgpu::Buffer,
+    pts_count: u32,
     /// Panel aspect the box/target geometry was last built for — rebuilt in
     /// [`Self::render`] when the panel aspect changes, so the scene fills the
     /// panel edge-to-edge at any shape without distorting the markers.
@@ -493,320 +498,302 @@ struct ParallaxScene {
 }
 
 impl ParallaxScene {
-    /// Fixed offscreen resolution. 4:3 matches the virtual screen + camera
+    /// Initial offscreen resolution. 4:3 matches the virtual screen + camera
     /// feed; egui scales the texture into whatever space the panel gives it.
-    const W: i32 = 640;
-    const H: i32 = 480;
+    const W: u32 = 640;
+    const H: u32 = 480;
+    /// egui-wgpu samples native textures as RGBA8 holding gamma-space values,
+    /// exactly what the shader writes (the vertex colours are authored in
+    /// gamma space).
+    const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
-    /// # Safety
-    /// All glow calls run on the GL/UI thread with the context current.
-    unsafe fn new(gl: &glow::Context) -> Self {
-        use glow::HasContext as _;
-        // SAFETY: caller guarantees the GL context is current.
-        unsafe {
-            let fbo = gl.create_framebuffer().expect("create parallax FBO");
-            let color = gl.create_texture().expect("create parallax colour texture");
-            let depth = gl
-                .create_renderbuffer()
-                .expect("create parallax depth buffer");
+    fn new(rs: &egui_wgpu::RenderState) -> Self {
+        let device = &rs.device;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("parallax shader"),
+            source: wgpu::ShaderSource::Wgsl(PARALLAX_WGSL.into()),
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("parallax mvp"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("parallax bind layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("parallax bind group"),
+            layout: &bind_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("parallax pipeline layout"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |topology: wgpu::PrimitiveTopology| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("parallax pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    // Interleaved `[x,y,z, r,g,b]`, 6 f32 per vertex.
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 6 * 4,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(Self::COLOR_FORMAT.into())],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: Self::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let lines_pipeline = pipeline(wgpu::PrimitiveTopology::LineList);
+        let tris_pipeline = pipeline(wgpu::PrimitiveTopology::TriangleList);
 
-            let embedded = gl.version().is_embedded;
-            let (program, u_mvp) = build_parallax_program(gl, embedded);
-            // Initial geometry at the placeholder 4:3; render() rebuilds it to
-            // the real panel aspect on the first frame.
-            let aspect0 = Self::W as f32 / Self::H as f32;
-            let (box_vao, box_vbo, box_count) = upload_mesh(gl, &parallax_box_mesh(aspect0));
-            let (pts_vao, pts_vbo, pts_count) = upload_mesh(gl, &parallax_table_mesh(aspect0));
+        // Initial geometry at the placeholder 4:3; render() rebuilds it to
+        // the real panel aspect on the first frame.
+        let aspect0 = Self::W as f32 / Self::H as f32;
+        let (box_vbo, box_count) = upload_mesh(device, &parallax_box_mesh(aspect0));
+        let (pts_vbo, pts_count) = upload_mesh(device, &parallax_table_mesh(aspect0));
 
-            let mut scene = Self {
-                fbo,
-                color,
-                depth,
-                size: (0, 0),
-                tex_id: None,
-                program,
-                u_mvp,
-                box_vao,
-                box_vbo,
-                box_count,
-                pts_vao,
-                pts_vbo,
-                pts_count,
-                geom_aspect: aspect0,
-            };
-            scene.resize(gl, Self::W, Self::H);
-            scene
+        let (color, color_view, depth_view) = Self::targets(device, Self::W, Self::H);
+        let tex_id = rs.renderer.write().register_native_texture(
+            device,
+            &color_view,
+            wgpu::FilterMode::Linear,
+        );
+        Self {
+            color,
+            color_view,
+            depth_view,
+            size: (Self::W, Self::H),
+            tex_id,
+            lines_pipeline,
+            tris_pipeline,
+            uniform,
+            bind_group,
+            box_vbo,
+            box_count,
+            pts_vbo,
+            pts_count,
+            geom_aspect: aspect0,
         }
     }
 
-    /// (Re)allocate the colour texture + depth buffer at `w`×`h` and
-    /// reattach them to the FBO. No-op when the size is unchanged.
-    ///
-    /// # Safety
-    /// GL thread, context current.
-    unsafe fn resize(&mut self, gl: &glow::Context, w: i32, h: i32) {
-        use glow::HasContext as _;
+    /// Colour texture (+ its view) and depth view at `w`×`h`.
+    fn targets(
+        device: &wgpu::Device,
+        w: u32,
+        h: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
+        let texture = |label, format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let color = texture(
+            "parallax colour",
+            Self::COLOR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let depth = texture(
+            "parallax depth",
+            Self::DEPTH_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let color_view = color.create_view(&Default::default());
+        let depth_view = depth.create_view(&Default::default());
+        (color, color_view, depth_view)
+    }
+
+    /// (Re)allocate the colour texture + depth buffer at `w`×`h` and point
+    /// the egui texture id at the new colour texture. No-op when the size is
+    /// unchanged.
+    fn resize(&mut self, rs: &egui_wgpu::RenderState, w: u32, h: u32) {
         if self.size == (w, h) {
             return;
         }
-        // SAFETY: caller guarantees the GL context is current; all the
-        // object names were created by `new` on this same context.
-        unsafe {
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.color));
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RGBA8 as i32,
-                w,
-                h,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(None),
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::LINEAR as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MAG_FILTER,
-                glow::LINEAR as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_WRAP_S,
-                glow::CLAMP_TO_EDGE as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_WRAP_T,
-                glow::CLAMP_TO_EDGE as i32,
-            );
-
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.depth));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, w, h);
-
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(self.color),
-                0,
-            );
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(self.depth),
-            );
-            debug_assert_eq!(
-                gl.check_framebuffer_status(glow::FRAMEBUFFER),
-                glow::FRAMEBUFFER_COMPLETE,
-                "parallax FBO incomplete",
-            );
-
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-        }
+        let (color, color_view, depth_view) = Self::targets(&rs.device, w, h);
+        rs.renderer.write().update_egui_texture_from_wgpu_texture(
+            &rs.device,
+            &color_view,
+            wgpu::FilterMode::Linear,
+            self.tex_id,
+        );
+        self.color = color;
+        self.color_view = color_view;
+        self.depth_view = depth_view;
         self.size = (w, h);
     }
 
-    /// Render the scene into the FBO with an off-axis projection from `eye`
-    /// (screen-space mm: +x right, +y up, +z toward the viewer), then
-    /// restore the default framebuffer so the egui paint that follows is
-    /// unaffected.
-    ///
-    /// # Safety
-    /// GL thread, context current.
-    unsafe fn render(&mut self, gl: &glow::Context, eye: [f32; 3], aspect: f32) {
-        use glow::HasContext as _;
-        // SAFETY: caller guarantees the GL context is current.
-        unsafe {
-            // Match the FBO aspect to the panel so the scene fills it with no
-            // distortion; height fixed for a stable resolution.
-            let h = 512;
-            let w = ((h as f32 * aspect).round() as i32).clamp(160, 2048);
-            self.resize(gl, w, h);
+    /// Render the scene into the offscreen texture with an off-axis
+    /// projection from `eye` (screen-space mm: +x right, +y up, +z toward the
+    /// viewer). Submitted on its own, ahead of the egui paint that samples it.
+    fn render(&mut self, rs: &egui_wgpu::RenderState, eye: [f32; 3], aspect: f32) {
+        // Match the texture aspect to the panel so the scene fills it with no
+        // distortion; height fixed for a stable resolution.
+        let h = 512u32;
+        let w = ((h as f32 * aspect).round() as u32).clamp(160, 2048);
+        self.resize(rs, w, h);
 
-            // Rebuild box + target geometry when the panel aspect changes so
-            // the front frame keeps hugging the panel edges (markers stay
-            // square — only their spread and the frame widen).
-            if (aspect - self.geom_aspect).abs() > 0.01 {
-                let bm = parallax_box_mesh(aspect);
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.box_vbo));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, f32_as_bytes(&bm), glow::DYNAMIC_DRAW);
-                self.box_count = (bm.len() / 6) as i32;
-                let tm = parallax_table_mesh(aspect);
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.pts_vbo));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, f32_as_bytes(&tm), glow::DYNAMIC_DRAW);
-                self.pts_count = (tm.len() / 6) as i32;
-                gl.bind_buffer(glow::ARRAY_BUFFER, None);
-                self.geom_aspect = aspect;
-            }
+        // Rebuild box + target geometry when the panel aspect changes so
+        // the front frame keeps hugging the panel edges (markers stay
+        // square — only their spread and the frame widen).
+        if (aspect - self.geom_aspect).abs() > 0.01 {
+            (self.box_vbo, self.box_count) = upload_mesh(&rs.device, &parallax_box_mesh(aspect));
+            (self.pts_vbo, self.pts_count) = upload_mesh(&rs.device, &parallax_table_mesh(aspect));
+            self.geom_aspect = aspect;
+        }
 
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
-            gl.viewport(0, 0, self.size.0, self.size.1);
-            gl.enable(glow::DEPTH_TEST);
-            gl.depth_func(glow::LESS);
-            gl.clear_color(0.03, 0.05, 0.08, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        // The projection is built for OpenGL's clip space (z in -w..w);
+        // remap z to wgpu's 0..w.
+        #[rustfmt::skip]
+        let gl_to_wgpu = Matrix4::new(
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 0.5, 0.5,
+            0.0, 0.0, 0.0, 1.0,
+        );
+        let mvp = gl_to_wgpu * parallax_mvp(eye, aspect);
+        rs.queue
+            .write_buffer(&self.uniform, 0, f32_as_bytes(mvp.as_slice()));
 
-            let mvp = parallax_mvp(eye, aspect);
-            gl.use_program(Some(self.program));
-            gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, mvp.as_slice());
-
+        let mut encoder = rs
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("parallax"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("parallax"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.03,
+                            g: 0.05,
+                            b: 0.08,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
             // Wireframe shadow box (lines) + pinball diorama (triangles).
-            gl.bind_vertex_array(Some(self.box_vao));
-            gl.draw_arrays(glow::LINES, 0, self.box_count);
-            gl.bind_vertex_array(Some(self.pts_vao));
-            gl.draw_arrays(glow::TRIANGLES, 0, self.pts_count);
-
-            gl.bind_vertex_array(None);
-            gl.use_program(None);
-            gl.disable(glow::DEPTH_TEST);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            pass.set_pipeline(&self.lines_pipeline);
+            pass.set_vertex_buffer(0, self.box_vbo.slice(..));
+            pass.draw(0..self.box_count, 0..1);
+            pass.set_pipeline(&self.tris_pipeline);
+            pass.set_vertex_buffer(0, self.pts_vbo.slice(..));
+            pass.draw(0..self.pts_count, 0..1);
         }
-    }
-
-    /// Register the colour texture with egui's painter (once) and return
-    /// its stable `TextureId`.
-    fn texture_id(&mut self, painter: &mut egui_glow::Painter) -> egui::TextureId {
-        *self
-            .tex_id
-            .get_or_insert_with(|| painter.register_native_texture(self.color))
-    }
-
-    /// # Safety
-    /// GL thread, context current.
-    unsafe fn destroy(&mut self, gl: &glow::Context) {
-        use glow::HasContext as _;
-        // SAFETY: caller guarantees the GL context is current.
-        unsafe {
-            gl.delete_program(self.program);
-            gl.delete_vertex_array(self.box_vao);
-            gl.delete_buffer(self.box_vbo);
-            gl.delete_vertex_array(self.pts_vao);
-            gl.delete_buffer(self.pts_vbo);
-            gl.delete_framebuffer(self.fbo);
-            gl.delete_texture(self.color);
-            gl.delete_renderbuffer(self.depth);
-        }
+        rs.queue.submit([encoder.finish()]);
     }
 }
 
 // ===================================== Parallax scene: shaders + geometry + math
 
-const PARALLAX_VERT: &str = r"
-layout(location = 0) in vec3 a_pos;
-layout(location = 1) in vec3 a_col;
-uniform mat4 u_mvp;
-out vec3 v_col;
-void main() {
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
-    v_col = a_col;
+/// Vertex applies the MVP, fragment passes the per-vertex colour through.
+const PARALLAX_WGSL: &str = r"
+@group(0) @binding(0) var<uniform> u_mvp: mat4x4<f32>;
+
+struct VertexOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec3<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) a_pos: vec3<f32>, @location(1) a_col: vec3<f32>) -> VertexOut {
+    var out: VertexOut;
+    out.position = u_mvp * vec4<f32>(a_pos, 1.0);
+    out.color = a_col;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color, 1.0);
 }
 ";
 
-const PARALLAX_FRAG: &str = r"
-in vec3 v_col;
-out vec4 frag_color;
-void main() { frag_color = vec4(v_col, 1.0); }
-";
-
-/// Compile + link the parallax program; returns it with its uniform
-/// locations. The GLSL version header is chosen at runtime to match the
-/// context (desktop `330 core` vs `300 es`). Panics with the GL info log on
-/// failure — a shader bug here is a dev error, not a runtime condition.
-///
-/// # Safety
-/// GL thread, context current.
-unsafe fn build_parallax_program(
-    gl: &glow::Context,
-    embedded: bool,
-) -> (glow::Program, Option<glow::UniformLocation>) {
-    use glow::HasContext as _;
-    let header = if embedded {
-        "#version 300 es\nprecision mediump float;\n"
-    } else {
-        "#version 330 core\n"
-    };
-    // SAFETY: GL context current (caller guarantee).
-    unsafe {
-        let vs = compile_shader(gl, glow::VERTEX_SHADER, &format!("{header}{PARALLAX_VERT}"));
-        let fs = compile_shader(
-            gl,
-            glow::FRAGMENT_SHADER,
-            &format!("{header}{PARALLAX_FRAG}"),
-        );
-        let program = gl.create_program().expect("create parallax program");
-        gl.attach_shader(program, vs);
-        gl.attach_shader(program, fs);
-        gl.link_program(program);
-        assert!(
-            gl.get_program_link_status(program),
-            "parallax program link failed: {}",
-            gl.get_program_info_log(program)
-        );
-        gl.detach_shader(program, vs);
-        gl.detach_shader(program, fs);
-        gl.delete_shader(vs);
-        gl.delete_shader(fs);
-        let u_mvp = gl.get_uniform_location(program, "u_mvp");
-        (program, u_mvp)
-    }
-}
-
-/// # Safety
-/// GL thread, context current.
-unsafe fn compile_shader(gl: &glow::Context, kind: u32, src: &str) -> glow::Shader {
-    use glow::HasContext as _;
-    // SAFETY: GL context current (caller guarantee).
-    unsafe {
-        let sh = gl.create_shader(kind).expect("create shader");
-        gl.shader_source(sh, src);
-        gl.compile_shader(sh);
-        assert!(
-            gl.get_shader_compile_status(sh),
-            "parallax shader compile failed: {}",
-            gl.get_shader_info_log(sh)
-        );
-        sh
-    }
-}
-
-/// Upload an interleaved `[x,y,z, r,g,b]` mesh into a fresh VAO+VBO and wire
-/// the two `vec3` attributes. Returns `(vao, vbo, vertex_count)`.
-///
-/// # Safety
-/// GL thread, context current.
-unsafe fn upload_mesh(gl: &glow::Context, verts: &[f32]) -> (glow::VertexArray, glow::Buffer, i32) {
-    use glow::HasContext as _;
-    const STRIDE: i32 = 6 * 4; // 6 f32 per vertex
-    // SAFETY: GL context current (caller guarantee).
-    unsafe {
-        let vao = gl.create_vertex_array().expect("create vao");
-        let vbo = gl.create_buffer().expect("create vbo");
-        gl.bind_vertex_array(Some(vao));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, f32_as_bytes(verts), glow::STATIC_DRAW);
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, STRIDE, 0);
-        gl.enable_vertex_attrib_array(1);
-        gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, STRIDE, 12);
-        gl.bind_vertex_array(None);
-        gl.bind_buffer(glow::ARRAY_BUFFER, None);
-        (vao, vbo, (verts.len() / 6) as i32)
-    }
+/// Upload an interleaved `[x,y,z, r,g,b]` mesh into a fresh vertex buffer.
+/// Returns `(buffer, vertex_count)`.
+fn upload_mesh(device: &wgpu::Device, verts: &[f32]) -> (wgpu::Buffer, u32) {
+    use wgpu::util::DeviceExt as _;
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("parallax mesh"),
+        contents: f32_as_bytes(verts),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    (buffer, (verts.len() / 6) as u32)
 }
 
 fn f32_as_bytes(v: &[f32]) -> &[u8] {
     // SAFETY: f32 is plain-old-data with no invalid bit patterns; the view
     // spans exactly size_of_val(v) bytes and is read-only, consumed
-    // immediately by an immutable GL upload.
+    // immediately by a GPU buffer upload.
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
 
@@ -842,7 +829,7 @@ fn parallax_box_mesh(aspect: f32) -> Vec<f32> {
     v
 }
 
-/// Pinball diorama (`GL_TRIANGLES`): an inclined playfield receding into
+/// Pinball diorama (triangle list): an inclined playfield receding into
 /// the shadow box, dressed with the depth cues a pinball player knows by
 /// heart — side rails, flipper bats, pop bumpers, drop targets and a
 /// ball. Judging fish-tank parallax on these reads far closer to a VPX
@@ -1089,9 +1076,12 @@ fn parallax_table_mesh(aspect: f32) -> Vec<f32> {
 /// scene), and the screen axes equal the world axes so the rotation `M` is
 /// identity too.
 ///
+/// The frustum is OpenGL's (clip z in -w..w); [`ParallaxScene::render`]
+/// remaps it to wgpu's depth range.
+///
 /// Built with `nalgebra`: `Matrix4::new` takes row-major arguments (as the
 /// matrix reads on paper) and stores them column-major, so `as_slice()`
-/// hands `glUniformMatrix4fv(transpose=false)` exactly what it wants.
+/// is exactly the layout of a WGSL `mat4x4<f32>` uniform.
 fn parallax_mvp(eye: [f32; 3], aspect: f32) -> Matrix4<f32> {
     let (hw, hh) = parallax_screen_half(aspect);
     let (ex, ey) = (eye[0], eye[1]);
@@ -1118,20 +1108,18 @@ fn parallax_mvp(eye: [f32; 3], aspect: f32) -> Matrix4<f32> {
     frustum * translate
 }
 
-/// Owns the GL window + egui integration and drives the `App` model
+/// Owns the window + GPU + egui integration and drives the `App` model
 /// each frame, wrapping its UI in egui-rotate's input/output transforms.
 struct DemoShell {
     app: App,
-    gl_window: Option<GlutinWindowContext>,
-    gl: Option<Arc<glow::Context>>,
+    /// Display connection handed to wgpu (needed by GL on Wayland).
+    display: winit::event_loop::OwnedDisplayHandle,
+    window: Option<Arc<winit::window::Window>>,
     egui_ctx: egui::Context,
     egui_winit: Option<egui_winit::State>,
-    painter: Option<egui_glow::Painter>,
-    /// CPU copy of every egui texture, so partial updates reach the GPU as
-    /// whole uploads (see [`merge_texture_delta`]).
-    texture_mirror: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
-    /// Frames painted so far, until the font atlas check has run.
-    frames_until_atlas_check: u32,
+    painter: Option<egui_wgpu::winit::Painter>,
+    /// Device, queue and egui renderer, shared with `painter`.
+    render_state: Option<egui_wgpu::RenderState>,
     /// Lazily created the first frame the parallax window is enabled.
     parallax: Option<ParallaxScene>,
     /// When the next animation frame is due. The camera feed only produces new
@@ -1144,46 +1132,42 @@ struct DemoShell {
 }
 
 impl DemoShell {
-    fn new(app: App) -> Self {
+    fn new(app: App, display: winit::event_loop::OwnedDisplayHandle) -> Self {
         let egui_ctx = egui::Context::default();
         install_extra_glyph_fonts(&egui_ctx);
         apply_cab_style(&egui_ctx);
         Self {
             app,
-            gl_window: None,
-            gl: None,
+            display,
+            window: None,
             egui_ctx,
             egui_winit: None,
             painter: None,
-            texture_mirror: HashMap::new(),
-            frames_until_atlas_check: ATLAS_CHECK_AFTER_FRAMES,
+            render_state: None,
             parallax: None,
             next_frame_at: Instant::now(),
         }
     }
 
     fn redraw(&mut self) {
-        let window = self.gl_window.as_ref().unwrap().window();
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
         let physical_dimensions: [u32; 2] = window.inner_size().into();
         let physical_size =
             egui::Vec2::new(physical_dimensions[0] as f32, physical_dimensions[1] as f32);
         let ctx = self.egui_ctx.clone();
 
-        // 0. Parallax window: render the offscreen scene into its FBO
+        // 0. Parallax window: render the offscreen scene into its texture
         //    *before* the UI runs, so `App::ui` can show this frame's
         //    texture. The RotationPlugin then rotates that image like any other.
         if self.app.parallax_enabled {
-            let gl = self.gl.as_ref().unwrap();
-            let painter = self.painter.as_mut().unwrap();
-            let scene = self
-                .parallax
-                // SAFETY: GL context current on this (UI) thread.
-                .get_or_insert_with(|| unsafe { ParallaxScene::new(gl) });
-            // SAFETY: same.
+            let rs = self.render_state.as_ref().unwrap();
+            let scene = self.parallax.get_or_insert_with(|| ParallaxScene::new(rs));
             // The eye was computed during the previous frame's UI pass (the
-            // FBO renders before run_ui) — a 1-frame lag, imperceptible here.
-            unsafe { scene.render(gl, self.app.parallax_eye, self.app.parallax_aspect) };
-            self.app.parallax_tex = Some(scene.texture_id(painter));
+            // scene renders before run_ui) — a 1-frame lag, imperceptible here.
+            scene.render(rs, self.app.parallax_eye, self.app.parallax_aspect);
+            self.app.parallax_tex = Some(scene.tex_id);
         } else {
             self.app.parallax_tex = None;
         }
@@ -1226,49 +1210,21 @@ impl DemoShell {
             .handle_platform_output(window, full_output.platform_output);
 
         // 6. Shapes are already rotated by the plugin — tessellate and paint.
+        //    The painter applies (and drains) the texture deltas, renders and
+        //    presents.
         let clipped = ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
+        self.painter.as_mut().unwrap().paint_and_update_textures(
+            egui::ViewportId::ROOT,
+            full_output.pixels_per_point,
+            [0.05, 0.06, 0.08, 1.0],
+            &clipped,
+            &mut full_output.textures_delta,
+            Vec::new(),
+            window,
+        );
 
-        let painter = self.painter.as_mut().unwrap();
-        // egui 0.36: several `ImageDelta` can be batched per texture id —
-        // apply them in order.
-        //
-        // Every delta is resolved against a CPU copy of the texture and sent
-        // WHOLE. A Windows 10 + AMD Radeon cabinet showed every button with
-        // its fill but no label: fills sample the font atlas' first full
-        // upload, while glyphs arrive later as `glTexSubImage2D` patches —
-        // the suspect is a driver that drops those patches. Full deltas only
-        // cost an `Arc` clone; patches happen when new glyphs appear.
-        for (id, image_deltas) in &full_output.textures_delta.set {
-            for image_delta in image_deltas {
-                let whole = merge_texture_delta(&mut self.texture_mirror, *id, image_delta);
-                painter.set_texture(*id, &whole);
-            }
-        }
-        // SAFETY: glow calls on the current GL context, on the UI thread.
-        unsafe {
-            use glow::HasContext as _;
-            let gl = self.gl.as_ref().unwrap();
-            gl.clear_color(0.05, 0.06, 0.08, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
-        }
-        painter.paint_primitives(physical_dimensions, full_output.pixels_per_point, &clipped);
-        if self.frames_until_atlas_check > 0 {
-            self.frames_until_atlas_check -= 1;
-            if self.frames_until_atlas_check == 0 {
-                check_font_atlas(self.gl.as_ref().unwrap(), painter, &self.texture_mirror);
-            }
-        }
-        for id in &full_output.textures_delta.free {
-            painter.free_texture(*id);
-            self.texture_mirror.remove(id);
-        }
-        // egui 0.36: a TexturesDelta dropped non-empty debug-asserts —
-        // everything above has been applied, say so.
-        full_output.textures_delta.clear();
-
-        self.gl_window.as_ref().unwrap().swap_buffers().unwrap();
         // Count this present toward the render-rate metric (every repaint, not
-        // just camera-fresh ones) so `render fps` shows the GL cadence.
+        // just camera-fresh ones) so `render fps` shows the paint cadence.
         if let Some(active) = self.app.active.as_mut() {
             active.metrics.note_render_frame();
         }
@@ -1282,34 +1238,44 @@ impl DemoShell {
 
 impl winit::application::ApplicationHandler for DemoShell {
     fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        // SAFETY: builds the GL context from a freshly created window on the
-        // event loop's own thread.
-        let gl_window = unsafe { GlutinWindowContext::new(event_loop) };
-        // SAFETY: resolves valid GL symbols via the platform's GL display.
-        let gl = unsafe {
-            glow::Context::from_loader_function(|s| {
-                let s = std::ffi::CString::new(s).unwrap();
-                gl_window.get_proc_address(&s)
-            })
-        };
-        let gl = Arc::new(gl);
-        log_gl_driver(&gl);
-        gl_window.window().set_visible(true);
+        if self.window.is_some() {
+            return;
+        }
+        let window = create_window(event_loop);
+        let mut painter = pollster::block_on(egui_wgpu::winit::Painter::new(
+            self.egui_ctx.clone(),
+            wgpu_configuration(self.display.clone()),
+            false,
+            egui_wgpu::RendererOptions::default(),
+        ));
+        if let Err(e) = pollster::block_on(
+            painter.set_window(egui::ViewportId::ROOT, Some(Arc::clone(&window))),
+        ) {
+            error!(error = %e, "no usable GPU to draw the window with");
+            event_loop.exit();
+            return;
+        }
+        let render_state = painter
+            .render_state()
+            .expect("set_window succeeded, so the render state exists");
+        log_gpu_adapter(&render_state.adapter);
+        window.set_visible(true);
         // Borderless fullscreen on the current monitor — the demo runs on a
         // dedicated (rotated) pincab screen, so it should own it.
-        gl_window
-            .window()
-            .set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
 
-        let painter = egui_glow::Painter::new(Arc::clone(&gl), "", None, true)
-            .expect("failed to create egui_glow painter");
         let egui_winit = egui_winit::State::new(
             self.egui_ctx.clone(),
             egui::ViewportId::ROOT,
             event_loop,
             None,
             event_loop.system_theme(),
-            Some(painter.max_texture_side().min(MAX_EGUI_TEXTURE_SIDE)),
+            Some(
+                painter
+                    .max_texture_side()
+                    .unwrap_or(MAX_EGUI_TEXTURE_SIDE)
+                    .min(MAX_EGUI_TEXTURE_SIDE),
+            ),
         );
 
         // The whole rotation/cursor integration: register the plugin once. It
@@ -1340,10 +1306,10 @@ impl winit::application::ApplicationHandler for DemoShell {
             Err(e) => warn!("egui inspection attach failed: {e}"),
         }
 
-        self.gl_window = Some(gl_window);
-        self.gl = Some(gl);
+        self.window = Some(window);
         self.egui_winit = Some(egui_winit);
         self.painter = Some(painter);
+        self.render_state = Some(render_state);
     }
 
     fn window_event(
@@ -1373,9 +1339,10 @@ impl winit::application::ApplicationHandler for DemoShell {
             return;
         }
         if let WindowEvent::Resized(size) = &event
-            && let Some(w) = self.gl_window.as_ref()
+            && let Some(painter) = self.painter.as_mut()
+            && let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
         {
-            w.resize(*size);
+            painter.on_window_resized(egui::ViewportId::ROOT, w, h);
         }
         if matches!(event, WindowEvent::RedrawRequested) {
             self.redraw();
@@ -1384,7 +1351,9 @@ impl winit::application::ApplicationHandler for DemoShell {
             }
             return;
         }
-        let window = self.gl_window.as_ref().unwrap().window();
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
         let response = self
             .egui_winit
             .as_mut()
@@ -1409,9 +1378,9 @@ impl winit::application::ApplicationHandler for DemoShell {
         if let winit::event::DeviceEvent::MouseMotion { delta } = event
             && let Some(state) = self.egui_winit.as_mut()
             && state.on_mouse_motion(delta)
-            && let Some(w) = self.gl_window.as_ref()
+            && let Some(w) = self.window.as_ref()
         {
-            w.window().request_redraw();
+            w.request_redraw();
         }
     }
 
@@ -1422,8 +1391,8 @@ impl winit::application::ApplicationHandler for DemoShell {
     fn about_to_wait(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
         let now = Instant::now();
         if now >= self.next_frame_at {
-            if let Some(w) = self.gl_window.as_ref() {
-                w.window().request_redraw();
+            if let Some(w) = self.window.as_ref() {
+                w.request_redraw();
             }
             // Push the deadline so we don't re-request every wake before the
             // RedrawRequested lands; `redraw` overwrites it with the real time.
@@ -1437,10 +1406,10 @@ impl winit::application::ApplicationHandler for DemoShell {
     }
 
     fn exiting(&mut self, _: &winit::event_loop::ActiveEventLoop) {
-        if let (Some(scene), Some(gl)) = (self.parallax.as_mut(), self.gl.as_ref()) {
-            // SAFETY: GL context current on the UI thread at shutdown.
-            unsafe { scene.destroy(gl) };
-        }
+        // The scene's textures are registered with the painter's renderer:
+        // release them first.
+        self.parallax = None;
+        self.render_state = None;
         if let Some(painter) = &mut self.painter {
             painter.destroy();
         }
@@ -1872,7 +1841,7 @@ fn run_headless_contribute(cap: CaptureArgs) -> Result<(), String> {
 }
 
 /// Same pipeline as the live capture loop, run inline (headless mode is
-/// single-threaded — no GL thread to publish to). `compute_head = false`: the
+/// single-threaded — no UI thread to publish to). `compute_head = false`: the
 /// screenshot only cares about RGB + pose + lockbar, not the depth deprojection.
 fn poll_active_headless(active: &mut Capture) {
     active.poll_once(false, false);
@@ -2684,8 +2653,8 @@ struct App {
     /// view is off or the anchor has not locked.
     flatten_guides: Option<FlattenGuides>,
     /// egui handle to the parallax scene's offscreen colour texture, set
-    /// by [`DemoShell::redraw`] each frame the window is on (the FBO lives
-    /// with the GL context in `DemoShell`, not here). `None` when off.
+    /// by [`DemoShell::redraw`] each frame the window is on (the texture lives
+    /// with the GPU state in `DemoShell`, not here). `None` when off.
     parallax_tex: Option<egui::TextureId>,
     /// Eye-position source for the parallax scene (Live / Mouse / Auto-orbit).
     parallax_eye_mode: ParallaxEye,
@@ -2710,7 +2679,7 @@ struct App {
     /// Eye Z for Mouse mode, nudged by the scroll wheel.
     parallax_mouse_z: f32,
     /// Parallax panel aspect (width/height), set in [`App::draw_parallax_view`]
-    /// and read by [`DemoShell::redraw`] to size the FBO + projection so the
+    /// and read by [`DemoShell::redraw`] to size the offscreen texture + projection so the
     /// scene fills the panel without distortion. 1-frame lag, imperceptible.
     parallax_aspect: f32,
 }
@@ -2816,23 +2785,23 @@ struct Active {
     intrinsics: Intrinsics,
     rgb_texture: Option<TextureHandle>,
     /// Dedicated capture thread that owns the device + models + 1€ filter and
-    /// publishes the latest processed frame. The GL thread never touches the
+    /// publishes the latest processed frame. The UI thread never touches the
     /// device — it only reads [`CaptureWorker::latest`] (see [`App::poll`]).
     worker: CaptureWorker,
     /// UI-only Kinect v1 tilt/LED widget state (`Some` only for v1). The
     /// device commands go to the capture thread via [`CaptureWorker::cmd_tx`];
     /// the live tilt read-out comes from [`CaptureWorker::tilt_state`].
     v1_ui: Option<V1Controls>,
-    /// `frame_id` of the last frame the GL thread uploaded, so a repaint that
+    /// `frame_id` of the last frame the UI thread uploaded, so a repaint that
     /// finds no new capture skips the texture upload + OUT count.
     last_consumed_id: u64,
     /// Cumulative capture count last seen — the IN counter advances by the
-    /// delta so every captured frame is counted even if the GL thread, running
+    /// delta so every captured frame is counted even if the UI thread, running
     /// slower, skipped some (that's exactly the `out < in` gap we want to show).
     last_captured: u64,
     /// Cumulative depth / IR counts last seen, same delta trick as
     /// [`Self::last_captured`] — these streams run at their own rate, so their
-    /// deltas per GL tick are what make `depth`/`ir` fps meaningful.
+    /// deltas per UI tick are what make `depth`/`ir` fps meaningful.
     last_depth_count: u64,
     last_ir_count: u64,
     /// When each stream last delivered (from the latest snapshot). Aged at draw
@@ -2848,7 +2817,7 @@ struct Active {
     /// `None` for the Kinects, whose specs are fixed.
     cam_spec: Option<(u32, u32, u32)>,
     /// 1€-smoothed head pose (computed capture-side), copied out of the latest
-    /// published frame each GL tick for the crosshair + VPX delta panel.
+    /// published frame each UI tick for the crosshair + VPX delta panel.
     last_head: Option<HeadPixel>,
     baseline: Option<Baseline>,
     /// Lockbar quad consumed by the overlay + 3D-centre maths, derived from the
@@ -2886,7 +2855,7 @@ struct Active {
 }
 
 impl Active {
-    /// Build the GL-side handle once the capture thread reports `Live`. The
+    /// Build the UI-side handle once the capture thread reports `Live`. The
     /// device + models live on the worker's thread; this side only renders.
     fn new_live(worker: CaptureWorker, intrinsics: Intrinsics) -> Self {
         let backend = worker.backend;
@@ -2932,10 +2901,10 @@ impl Active {
 //
 // The device (Kinect / webcam), the pose + anchor models, and the 1€ filter
 // all live on ONE dedicated thread — the device handle never crosses a thread
-// boundary (so no `Send` bound is required on it). The GL thread only reads the
+// boundary (so no `Send` bound is required on it). The UI thread only reads the
 // latest processed frame through a lock-free `ArcSwapOption`, decoupling render
 // (parallax, overlays) from capture: `in` counts every captured frame, `out`
-// only the ones the GL thread actually showed, so they diverge honestly.
+// only the ones the UI thread actually showed, so they diverge honestly.
 
 /// Everything the device pipeline owns on the capture thread. Also used by the
 /// headless `--capture` path (single-threaded there — see `poll_active_headless`).
@@ -3108,7 +3077,7 @@ impl Capture {
                     self.last_rgb_at = Some(Instant::now());
                     self.last_rgb_refresh = Some(Instant::now());
                     // A contribution capture asked for an un-throttled frame:
-                    // it just landed, let the GL thread proceed.
+                    // it just landed, let the UI thread proceed.
                     if let Some(ack) = self.rgb_refresh_ack.take() {
                         let _ = ack.send(());
                     }
@@ -3505,7 +3474,7 @@ impl Capture {
         got_rgb
     }
 
-    /// Build an immutable snapshot for the GL thread. Only called right after
+    /// Build an immutable snapshot for the UI thread. Only called right after
     /// `poll_once` returned `true`, so `last_rgb_frame` is `Some`.
     fn snapshot_frame(&self, frame_id: u64) -> LatestFrame {
         let (w, h, pixels, layout) = self
@@ -3711,9 +3680,9 @@ struct SensorCounts {
 }
 
 /// Immutable snapshot the capture thread publishes once per new RGB frame,
-/// read by the GL thread through [`CaptureWorker::latest`].
+/// read by the UI thread through [`CaptureWorker::latest`].
 struct LatestFrame {
-    /// Increments per published frame; the GL thread uploads only when it changes.
+    /// Increments per published frame; the UI thread uploads only when it changes.
     frame_id: u64,
     w: u32,
     h: u32,
@@ -3729,7 +3698,7 @@ struct LatestFrame {
     depth_color: Option<Arc<(u32, u32, Vec<u16>)>>,
     ir: Option<Arc<(u32, u32, Vec<u16>)>>,
     /// When each stream last delivered, for the green/red info bar. Published
-    /// as instants rather than pre-computed booleans so the GL thread ages them
+    /// as instants rather than pre-computed booleans so the UI thread ages them
     /// at *draw* time: if the device stalls outright no new snapshot arrives,
     /// and baked-in booleans would sit there claiming green over a frozen
     /// image. Timestamps go stale on their own.
@@ -3763,7 +3732,7 @@ struct LatestFrame {
     anchor_locked: bool,
 }
 
-/// Device I/O the GL thread asks the capture thread to run (things outside the
+/// Device I/O the UI thread asks the capture thread to run (things outside the
 /// steady poll): the Kinect v1 motor + LED, a baseline reset, and the v1
 /// video grabs that may need a momentary mode switch.
 /// What the Kinect v2's colour camera should do about exposure.
@@ -3831,19 +3800,19 @@ enum CaptureCmd {
 const STREAM_LIVE_FOR: Duration = Duration::from_millis(500);
 
 /// Where the capture thread's open + first-frame handshake is at. Polled by the
-/// GL thread (see [`App::ensure_active`]) so the UI never blocks on the open.
+/// UI thread (see [`App::ensure_active`]) so the UI never blocks on the open.
 enum Startup {
     Pending,
     Live(Intrinsics),
     Failed(String),
 }
 
-/// GL-side handle to the capture thread. Dropping it stops + joins the thread,
+/// UI-side handle to the capture thread. Dropping it stops + joins the thread,
 /// which drops the device (the only place it lives).
 /// Counters the capture thread keeps current on *every* turn of its loop,
 /// whether or not it published a frame.
 ///
-/// The perf read-out used to be fed only from inside the GL thread's
+/// The perf read-out used to be fed only from inside the UI thread's
 /// "a new frame was published, consume it" branch — capture rate, sensor rate
 /// and drop share alike. So the instrument went dark at exactly the moment it
 /// was needed: a field log (2026-09-03) held thirteen minutes of
@@ -3959,7 +3928,7 @@ impl CaptureVitals {
 struct CaptureWorker {
     backend: Backend,
     latest: Arc<ArcSwapOption<LatestFrame>>,
-    /// Live counters, readable whatever the GL thread is doing.
+    /// Live counters, readable whatever the UI thread is doing.
     vitals: Arc<CaptureVitals>,
     cmd_tx: mpsc::Sender<CaptureCmd>,
     /// Latest Kinect v1 tilt/accel read-out (v1 only), refreshed by the loop.
@@ -4040,7 +4009,7 @@ impl Drop for CaptureWorker {
     }
 }
 
-/// Longest the GL thread waits for the capture thread to resolve `Startup`
+/// Longest the UI thread waits for the capture thread to resolve `Startup`
 /// before declaring the open failed — generous cover over the internal
 /// bounce/settle budget so a wedged thread can't hang the switch machine.
 const STARTUP_TIMEOUT: Duration =
@@ -4166,7 +4135,7 @@ fn capture_thread_loop(
                     cap.selected_stream = kind;
                     // Only the v1 trades one stream for another at the device
                     // level; everywhere else every stream keeps flowing and the
-                    // choice is purely what the GL thread draws.
+                    // choice is purely what the UI thread draws.
                     if let Inner::KinectV1 { device, .. } = &mut cap.inner {
                         let want = match kind {
                             StreamKind::Ir => freenect::VideoStream::Ir,
@@ -5132,10 +5101,10 @@ struct Baseline {
 /// per-model inference time (EWMA), process CPU%, and the input vs output
 /// frame rates. Both count the **same unit** so they're comparable: `in` =
 /// camera frames driving the pipeline (on the capture thread), `out` = those
-/// same frames uploaded to the display (on the GL thread). Capture and
+/// same frames uploaded to the display (on the UI thread). Capture and
 /// render now run on separate threads, so `out < in` genuinely happens when
 /// rendering can't keep up — `in` advances by the cumulative-capture delta so
-/// frames the GL thread skipped are still counted (see [`App::poll`]).
+/// frames the UI thread skipped are still counted (see [`App::poll`]).
 ///
 /// "Camera frames" rather than "RGB frames" because a Kinect v1 switched to its
 /// IR stream has no colour frame at all — the IR frame is what feeds the models
@@ -5170,7 +5139,7 @@ struct Metrics {
     budget_ms: f32,
     in_fps: f32,
     out_fps: f32,
-    /// Display repaints per second — the GL thread's own cadence, independent
+    /// Display repaints per second — the UI thread's own cadence, independent
     /// of the camera. Decoupled from capture by the thread split, so it sits
     /// near the ~60 Hz repaint cap even when `in`/`out` are camera-bound (e.g.
     /// 20 fps webcam). Makes the capture/render decoupling visible.
@@ -5394,7 +5363,7 @@ impl Metrics {
         self.anchor_locked = true;
     }
     /// Add `n` captured RGB frames to the IN counter. Called with the
-    /// cumulative-capture delta each time the GL thread consumes a published
+    /// cumulative-capture delta each time the UI thread consumes a published
     /// frame, so frames captured but never shown are still counted.
     fn add_input(&mut self, n: u64) {
         self.in_frames += n as u32;
@@ -5405,7 +5374,7 @@ impl Metrics {
     fn note_output_frame(&mut self) {
         self.out_frames += 1;
     }
-    /// One display repaint was presented (buffers swapped). Counts every GL
+    /// One display repaint was presented (buffers swapped). Counts every UI
     /// present, not just those carrying a fresh camera frame — so `render`
     /// reflects the render thread's true cadence.
     fn note_render_frame(&mut self) {
@@ -5846,7 +5815,7 @@ impl App {
         // so we always request BOTH from the capture thread: whichever is
         // already live costs one frame, the other borrows the endpoint through
         // a momentary mode switch and hands it back to the user's selected
-        // stream (~500 ms). The GL thread never needs to know which mode the
+        // stream (~500 ms). The UI thread never needs to know which mode the
         // device is in. A brief block here is fine (manual button); 2 s covers
         // the warmup + switch round-trip of each grab.
         let (rgb_v1, ir_v1) = match self.active.as_ref() {
@@ -6064,7 +6033,7 @@ impl App {
                 };
                 // Half resolution: this is a diagnostic view that gets scaled
                 // into a panel anyway, and the resampler walks every
-                // destination pixel on the GL thread.
+                // destination pixel on the UI thread.
                 let (dw, dh) = (
                     (img.width() / 2).max(2) as u32,
                     (img.height() / 2).max(2) as u32,
@@ -8149,7 +8118,7 @@ impl App {
     /// The parallax scene, stacked below the camera feed: a header row (eye
     /// source selector + `pe` readout + Live debug knobs) and the offscreen
     /// scene blitted as a plain egui image (so egui-rotate rotates it for
-    /// free). The FBO is rendered + registered by [`DemoShell::redraw`] from
+    /// free). The offscreen texture is rendered + registered by [`DemoShell::redraw`] from
     /// [`Self::parallax_eye`]; here we just present it and record the panel
     /// rect so Mouse mode can map the pointer.
     fn draw_parallax_view(&mut self, ui: &mut egui::Ui) {
@@ -8187,22 +8156,21 @@ impl App {
         // drawn above — between the camera feed and this parallax scene.)
 
         // Fill the whole panel (no 4:3 letterbox) so the scene reaches the
-        // edges; the FBO + projection adopt this aspect → no distortion.
+        // edges; the texture + projection adopt this aspect → no distortion.
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         // Record the rect (egui logical space, already rotated by egui-rotate)
         // for Mouse mode's pointer mapping next frame, plus its aspect for the
-        // FBO/projection (read by redraw).
+        // texture/projection (read by redraw).
         self.parallax_panel_rect = Some(rect);
         if rect.height() > 1.0 {
             self.parallax_aspect = (rect.width() / rect.height()).clamp(0.4, 4.0);
         }
         if let Some(tex) = self.parallax_tex {
-            // GL textures are bottom-left origin; flip V so the scene shows
-            // upright.
+            // wgpu textures are top-left origin, like egui: no flip.
             ui.painter().image(
                 tex,
                 rect,
-                Rect::from_min_max(Pos2::new(0.0, 1.0), Pos2::new(1.0, 0.0)),
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
             // Fixed screen-space reticle at the window centre — the reference
@@ -9864,115 +9832,6 @@ fn load_thumb(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
 /// (~5 KB total), vendored in `assets/` so the build stays offline. Pushed to
 /// the end of each family, so they only kick in when nothing earlier covers the
 /// glyph.
-/// Apply `delta` to the CPU copy of texture `id` and return a delta that
-/// replaces the whole texture. A patch on a texture we never saw whole is
-/// passed through unchanged (egui always sends the full image first).
-/// Frames to paint before [`check_font_atlas`] runs: about two seconds,
-/// enough for the first screen's labels to have put their glyphs in the atlas.
-const ATLAS_CHECK_AFTER_FRAMES: u32 = 60;
-
-/// Log which GPU and OpenGL driver the demo got. A report of missing labels or
-/// a black window is triaged from this line first.
-fn log_gl_driver(gl: &glow::Context) {
-    use glow::HasContext as _;
-    // SAFETY: plain string queries on the current GL context, UI thread.
-    let (vendor, renderer, version, glsl) = unsafe {
-        (
-            gl.get_parameter_string(glow::VENDOR),
-            gl.get_parameter_string(glow::RENDERER),
-            gl.get_parameter_string(glow::VERSION),
-            gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION),
-        )
-    };
-    info!(vendor, renderer, version, glsl, "OpenGL driver");
-}
-
-/// Read egui's font atlas back from the GPU once and compare it with the copy
-/// we uploaded.
-///
-/// A Windows 10 + AMD Radeon cabinet shows every widget fill but no label,
-/// even with whole-texture uploads and a 4096 px atlas. Fills and glyphs come
-/// from this same texture, so the readback says which half is broken: glyphs
-/// missing on the GPU means the driver lost the upload, glyphs present means
-/// the upload is fine and the sampling is wrong.
-fn check_font_atlas(
-    gl: &glow::Context,
-    painter: &egui_glow::Painter,
-    mirror: &HashMap<egui::TextureId, Arc<egui::ColorImage>>,
-) {
-    use glow::HasContext as _;
-    let id = egui::TextureId::default();
-    let (Some(cpu), Some(texture)) = (mirror.get(&id), painter.texture(id)) else {
-        warn!("font atlas check: no font texture uploaded yet");
-        return;
-    };
-    let [w, h] = cpu.resolution();
-    let mut gpu = vec![0u8; w * h * 4];
-    // SAFETY: reads level 0 of a texture this context owns into a buffer of
-    // exactly w*h RGBA8 texels, on the UI thread with the context current.
-    let error = unsafe {
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-        gl.get_tex_image(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelPackData::Slice(Some(&mut gpu)),
-        );
-        gl.get_error()
-    };
-    let cpu_lit = cpu.pixels().iter().filter(|c| c.a() > 0).count();
-    let (texels, _) = gpu.as_chunks::<4>();
-    let gpu_lit = texels.iter().filter(|c| c[3] > 0).count();
-    let differ = cpu
-        .pixels()
-        .iter()
-        .zip(texels)
-        .filter(|(c, g)| c.to_array() != **g)
-        .count();
-    if error != glow::NO_ERROR {
-        warn!(error, "font atlas check: the driver refused the readback");
-    } else if differ == 0 {
-        info!(w, h, lit = cpu_lit, "font atlas check: GPU copy matches");
-    } else {
-        warn!(
-            w,
-            h,
-            cpu_lit,
-            gpu_lit,
-            differ,
-            "font atlas check: the GPU copy differs from what was uploaded"
-        );
-    }
-}
-
-fn merge_texture_delta(
-    mirror: &mut HashMap<egui::TextureId, Arc<egui::ColorImage>>,
-    id: egui::TextureId,
-    delta: &egui::epaint::ImageDelta,
-) -> egui::epaint::ImageDelta {
-    let egui::ImageData::Color(patch) = &delta.image;
-    let Some([x0, y0]) = delta.pos else {
-        mirror.insert(id, Arc::clone(patch));
-        return delta.clone();
-    };
-    let Some(image) = mirror.get_mut(&id) else {
-        return delta.clone();
-    };
-    let image = Arc::make_mut(image);
-    let [w, h] = image.resolution();
-    let [pw, ph] = patch.resolution();
-    let src = patch.pixels();
-    let dst = image.pixels_mut();
-    for row in 0..ph.min(h.saturating_sub(y0)) {
-        let n = pw.min(w.saturating_sub(x0));
-        let at = (y0 + row) * w + x0;
-        dst[at..at + n].copy_from_slice(&src[row * pw..row * pw + n]);
-    }
-    egui::epaint::ImageDelta::full(Arc::clone(&mirror[&id]), delta.options)
-}
-
 fn install_extra_glyph_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontFamily};
     let mut fonts = egui::FontDefinitions::default();
@@ -10659,34 +10518,6 @@ impl Drop for LogWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A patch lands in the CPU copy and comes out as a whole-texture delta
-    /// holding both the first upload and the patch.
-    #[test]
-    fn texture_patches_are_sent_whole() {
-        let id = egui::TextureId::Managed(0);
-        let opts = egui::TextureOptions::LINEAR;
-        let mut mirror = HashMap::new();
-        let base = egui::ColorImage::new([4, 3], vec![egui::Color32::WHITE; 12]);
-        let first = egui::epaint::ImageDelta::full(base, opts);
-        let out = merge_texture_delta(&mut mirror, id, &first);
-        assert!(out.pos.is_none());
-
-        let patch = egui::ColorImage::new([2, 2], vec![egui::Color32::RED; 4]);
-        let partial = egui::epaint::ImageDelta::partial([1, 1], patch, opts);
-        let out = merge_texture_delta(&mut mirror, id, &partial);
-        assert!(
-            out.pos.is_none(),
-            "a patch must reach the GPU as a full upload"
-        );
-        let egui::ImageData::Color(img) = &out.image;
-        assert_eq!(img.resolution(), [4, 3]);
-        let px = img.pixels();
-        assert_eq!(px[0], egui::Color32::WHITE);
-        assert_eq!(px[4 + 1], egui::Color32::RED);
-        assert_eq!(px[2 * 4 + 2], egui::Color32::RED);
-        assert_eq!(px[2 * 4 + 3], egui::Color32::WHITE);
-    }
 
     /// A directory we can create and write in is accepted.
     #[test]
