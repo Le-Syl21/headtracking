@@ -499,7 +499,10 @@ fn patch_libfreenect2_lifecycle(vendor_dir: &Path) {
                 .to_string(),
         ),
     ];
-    let mut patched = original;
+    // A Windows checkout (core.autocrlf) hands us CRLF line endings, which
+    // the multi-line targets below would never match. The compilers take LF
+    // on every platform, so normalise once and write LF back.
+    let mut patched = original.replace("\r\n", "\n");
     for (target, replacement) in &edits {
         let hits = patched.matches(target).count();
         assert!(
