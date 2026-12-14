@@ -10660,6 +10660,35 @@ impl Drop for LogWriter {
 mod tests {
     use super::*;
 
+    /// The fonts the demo installs cover Latin text and the toolbar icons.
+    ///
+    /// egui 0.38 stopped bundling fonts unless asked; 0.0.42 to 0.0.47 shipped
+    /// without them and every label rendered blank on every machine. This
+    /// loads the demo's own font setup into a headless context and asks it
+    /// for the glyphs.
+    #[test]
+    fn fonts_cover_latin_text_and_icons() {
+        let ctx = egui::Context::default();
+        install_extra_glyph_fonts(&ctx);
+        // `set_fonts` takes effect at the next pass.
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let missing: Vec<String> = ctx.fonts_mut(|fonts| {
+            let mut missing = Vec::new();
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                let font = egui::FontId::new(16.0, family);
+                // Latin text, then the icons of the toolbar and banners:
+                // ⏻ 🪟 come from our subsets, ⚠ ⟳ 📷 from egui's emoji fonts.
+                for c in ['A', 'é', '0', '⏻', '🪟', '⚠', '⟳', '📷'] {
+                    if !fonts.has_glyph(&font, c) {
+                        missing.push(format!("{c:?} (U+{:04X}) in {:?}", c as u32, font.family));
+                    }
+                }
+            }
+            missing
+        });
+        assert!(missing.is_empty(), "glyphs missing: {missing:?}");
+    }
+
     /// A patch lands in the CPU copy and comes out as a whole-texture delta
     /// holding both the first upload and the patch.
     #[test]

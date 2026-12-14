@@ -25,7 +25,13 @@ nalgebra = "0.35"
 # raw_input before egui sees it and the tessellated primitives before the
 # paint — a seam eframe doesn't expose. Needed for the physically-rotated
 # pincab display (270° default, ⟳ button cycles 90°).
-egui = "0.38"
+# Fonts: since 0.38 egui bundles none unless asked (eframe asks, a manual
+# integration has to). Without them only the two glyph subsets of
+# `install_extra_glyph_fonts` existed and every label rendered blank — the
+# "no text" reports from 0.0.42 on. `monochrome_emoji_fonts` = the default
+# Latin fonts (`default_fonts`) plus the emoji fonts the toolbar icons (⚠ 📷
+# ⟳ …) were drawn with up to egui 0.37.
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 egui_glow = "0.38"
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 egui-rotate = { version = "5.0", features = ["software-cursor", "inspection"] }
