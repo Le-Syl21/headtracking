@@ -113,44 +113,39 @@ les reporter en dur dans `camera/mapping.rs`.
 ## 5. Intégration technique dans la démo
 
 Contraintes du code actuel :
-- le rendu passe par wgpu (Direct3D 12 / Vulkan / Metal, GL seulement en
-  secours sous Linux) : le `egui_wgpu::winit::Painter` et son `RenderState`
-  (device, queue, renderer egui) vivent dans `DemoShell`, **pas** dans `App`.
+- le `glow::Context` et le `egui_glow::Painter` vivent dans `DemoShell`
+  (`tools/headtracking-demo/src/main.rs:226+`), **pas** dans `App`.
 - la fenêtre passe par egui-rotate (270° pincab) : tout ce qui doit tourner
   avec l'écran doit être un **primitive egui** (egui-rotate transforme l'input
-  et les primitives tessellées, pas un rendu brut dans la surface).
+  et les primitives tessellées, pas un rendu GL brut dans le framebuffer).
 
-### Approche retenue : rendu hors-écran → texture egui
+### Approche retenue : rendu hors-écran (FBO) → texture egui
 
-1. `ParallaxScene` : struct détenant les ressources wgpu (texture couleur
-   `Rgba8Unorm`, texture depth, deux pipelines lignes/triangles d'un même
-   shader WGSL, buffer uniforme `mvp`, vertex buffers cibles + boîte). Créée
-   **paresseusement dans `DemoShell`** (seul détenteur du `RenderState`) à la
-   première activation.
+1. `ParallaxScene` : struct détenant les ressources GL (FBO, texture couleur,
+   renderbuffer depth, programme shader, VAO/VBO cibles + boîte). Créée
+   **paresseusement dans `DemoShell`** (seul détenteur du `gl`) au premier
+   activation.
 2. Chaque frame, si le mode parallaxe est ON : `DemoShell::redraw` rend la scène
-   **dans la texture** (depth test, projection off-axis depuis l'œil fourni par
-   `App`) et soumet ce rendu à la queue **avant** le paint egui.
-3. La texture couleur est enregistrée une fois via
-   `Renderer::register_native_texture` → `egui::TextureId`, repassée à `App` ;
-   un redimensionnement rebranche le même id sur la nouvelle texture
-   (`update_egui_texture_from_wgpu_texture`).
+   **dans le FBO** (depth test activé, projection off-axis depuis l'œil fourni
+   par `App`), **avant** `painter.paint_primitives`.
+3. La texture couleur du FBO est enregistrée une fois via
+   `painter.register_native_texture(tex)` → `egui::TextureId`, repassée à `App`.
 4. `App::ui` affiche cette `TextureId` comme image dans le panneau central
    quand le mode est ON.
 
-**Pourquoi cette approche** (vs un `egui_wgpu::CallbackTrait` qui dessine en
+**Pourquoi cette approche** (vs un `egui_glow::CallbackFn` qui dessine en
 ligne) :
 - egui-rotate **tourne l'image gratuitement** (c'est un primitive egui normal) → marche sur l'écran pincab tourné sans effort ;
-- isolation : la scène a sa propre passe de rendu ; le paint egui n'est jamais touché ;
+- isolation d'état : on rend dans notre FBO puis on rebind le framebuffer 0 ; le paint egui n'est jamais corrompu ;
 - compose proprement avec le layout existant (toolbar + input/output lines restent par-dessus).
 - coût : un peu de plomberie `DemoShell ⇄ App` (un flag + l'œil dans un sens, une `TextureId` dans l'autre). Acceptable.
 
-La texture se redimensionne quand l'aspect du panneau central change (hauteur
-fixe 512 px).
+Le FBO se redimensionne quand la taille du panneau central change (en px
+physiques).
 
-La matrice `mvp` reste un frustum OpenGL (z de -w à w) ; `ParallaxScene::render`
-la ramène à la plage de profondeur de wgpu (0 à w). Les textures wgpu ont
-l'origine en haut à gauche comme egui : pas de retournement vertical à
-l'affichage.
+GL : cibler GLSL `#version 330` (ou `300 es`) selon ce que négocie glutin ;
+shaders minimaux (vertex applique `mvp`, fragment sort une couleur ;
+`gl_PointSize` pour les cibles).
 
 ---
 
