@@ -27,6 +27,7 @@ struct IrCameraParams;
 struct ColorCameraParams;
 struct ColorPixel;
 struct ColorExposure;
+struct LifecyclePolicy;
 
 // The combined IR+Depth listener slot. libfreenect2 delivers both the IR and
 // the Depth frame to a *single* FrameListener (setIrAndDepthFrameListener),
@@ -195,6 +196,8 @@ public:
 
 // Free functions exposed through the cxx bridge.
 void install_logger(uint32_t level);
+LifecyclePolicy lifecycle_policy();
+void set_lifecycle_policy(LifecyclePolicy policy);
 std::unique_ptr<Freenect2Ctx> new_context();
 int32_t enumerate(Freenect2Ctx &ctx);
 /// Open the first Kinect v2. `allow_gpu` false forces the CPU depth

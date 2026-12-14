@@ -61,6 +61,24 @@ pub enum TrackingFault {
     NoCamera,
 }
 
+/// Why a session is not tracking yet while it keeps trying to open its
+/// camera. Unlike a [`TrackingFault`] this is not the end of the session: the
+/// tracker thread retries with a growing delay and starts tracking on its own
+/// the moment the device answers, so the player never has to restart the
+/// table — or reboot — for a camera that was briefly away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WaitReason {
+    /// Nothing answered: unplugged, unpowered, still booting, or no driver.
+    NoCamera,
+    /// The camera is there but another program holds it (the head-tracking
+    /// demo, a capture tool, a second VPX).
+    DeviceBusy,
+    /// A Kinect v2 enumerates and opens but does not answer its start
+    /// sequence. Only a USB reset brings it back, and the one a user can do
+    /// without rebooting is to pull the sensor's power for a few seconds.
+    NotResponding,
+}
+
 pub trait HeadTracker: Send {
     /// Pull the next available pose from the backend, if any.
     /// Returns `None` if no new sample is ready since the last call.
@@ -110,6 +128,12 @@ pub trait HeadTracker: Send {
     #[cfg(any(feature = "kinect-v1", feature = "kinect-v2", feature = "webcam"))]
     fn calibration_stream(&self) -> anchor::Stream {
         anchor::Stream::Colour
+    }
+
+    /// Whether the session runs the anchor calibration phase on this
+    /// backend. Every real camera does; a scripted test device does not.
+    fn calibrates(&self) -> bool {
+        true
     }
 
     /// Release device handles. Must be safe to call multiple times.

@@ -45,6 +45,17 @@ pub enum BackendKind {
 }
 
 impl BackendKind {
+    /// Stable lowercase name, for thread names and logs.
+    #[must_use]
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::KinectV2 => "kinect-v2",
+            Self::KinectV1 => "kinect-v1",
+            Self::Webcam => "webcam",
+        }
+    }
+
     fn from_i32(v: i32) -> Self {
         match v {
             BACKEND_KINECT_V2 => Self::KinectV2,

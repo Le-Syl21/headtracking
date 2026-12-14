@@ -205,6 +205,21 @@ fn main() {
         std::process::exit(1);
     }
 
+    // `--kinect-v2-cycle [N]`: open, stream, stop and close the Kinect v2 N
+    // times (default 5) in this one process, exactly as the VPX plugin does
+    // table after table, then exit 0 only if every cycle streamed. The
+    // hardware check for the restart fix: before it, cycle 2 timed out on
+    // Windows and the sensor stayed deaf until a reboot.
+    // `HT_KINECT_V2_FULL_STOP=1` reproduces the old shutdown for comparison.
+    if let Some(pos) = std::env::args().position(|a| a == "--kinect-v2-cycle") {
+        let n = std::env::args()
+            .nth(pos + 1)
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(5)
+            .max(1);
+        std::process::exit(if kinect_v2_cycle(n) { 0 } else { 1 });
+    }
+
     // `--list-cameras`: print what SDL enumerates (real SDL_CameraIDs, which
     // are opaque and NOT 0/1/2 indices), then exit. Diagnostic for "why isn't
     // my webcam picked up".
@@ -8791,6 +8806,74 @@ fn gpu_depth_allowed() -> bool {
 /// The decision itself, away from the process environment so it can be tested.
 fn gpu_depth_allowed_from(value: Option<&str>) -> bool {
     !matches!(value, Some(v) if v.trim().eq_ignore_ascii_case("cpu"))
+}
+
+/// One open → stream → stop → close cycle of the Kinect v2, with a fresh
+/// libfreenect2 context each time (VPX reloads the plugin for every table, so
+/// the plugin never reuses one). `Err` carries the reason a tester can paste.
+fn kinect_v2_cycle_once() -> Result<(u64, Duration), String> {
+    const FRAMES: u64 = 30;
+    const FIRST_FRAMES_WITHIN: Duration = Duration::from_secs(10);
+    let ctx = freenect2::Context::new().map_err(|e| format!("context: {e}"))?;
+    let _ = freenect2::take_last_log_error();
+    if ctx.enumerate() <= 0 {
+        return Err(freenect2::take_last_log_error()
+            .unwrap_or_else(|| "no Kinect v2 found on USB".to_string()));
+    }
+    let device = ctx
+        .open_with_gpu(gpu_depth_allowed())
+        .map_err(|e| format!("open: {e}"))?;
+    let started = Instant::now();
+    device.start_streams(false, true).map_err(|e| {
+        format!(
+            "start: {e} ({})",
+            freenect2::take_last_log_error().unwrap_or_default()
+        )
+    })?;
+    let mut frame = freenect2::DepthFrame::default();
+    let mut got = 0u64;
+    while got < FRAMES && started.elapsed() < FIRST_FRAMES_WITHIN {
+        if device.poll_depth_into(&mut frame) {
+            got += 1;
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let took = started.elapsed();
+    device.stop().map_err(|e| format!("stop: {e}"))?;
+    drop(device);
+    drop(ctx);
+    if got < FRAMES {
+        return Err(format!("only {got} depth frames in {took:?}"));
+    }
+    Ok((got, took))
+}
+
+/// `--kinect-v2-cycle`: see the flag's comment in `main`.
+fn kinect_v2_cycle(n: u32) -> bool {
+    let policy = freenect2::lifecycle_policy();
+    println!(
+        "kinect-v2-cycle: {n} cycles, quiet_shutdown={} clear_command_halt={}",
+        policy.quiet_shutdown, policy.clear_command_halt
+    );
+    let mut ok = 0;
+    for i in 1..=n {
+        match kinect_v2_cycle_once() {
+            Ok((frames, took)) => {
+                ok += 1;
+                println!("cycle {i}/{n}: OK — {frames} depth frames in {took:.1?}");
+                info!(cycle = i, frames, ?took, "kinect-v2-cycle: OK");
+            }
+            Err(e) => {
+                println!("cycle {i}/{n}: FAILED — {e}");
+                warn!(cycle = i, reason = %e, "kinect-v2-cycle: FAILED");
+            }
+        }
+        // About the gap between two tables, minus the loading.
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    println!("kinect-v2-cycle: {ok}/{n} cycles streamed");
+    ok == n
 }
 
 fn open_kinect_v2() -> Result<Capture, String> {

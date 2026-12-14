@@ -98,6 +98,22 @@ pub struct RgbFrame {
 
 #[cxx::bridge(namespace = "freenect2_shim")]
 mod ffi {
+    /// How the patched libfreenect2 stops and reopens a Kinect v2. See
+    /// `patch_libfreenect2_lifecycle` in this crate's `build.rs` for the
+    /// field report behind it.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct LifecyclePolicy {
+        /// `stop()`/`close()` cancel the transfers and release the device
+        /// without sending the firmware's sleep commands. On by default on
+        /// Windows, where nothing can wake the sensor from them short of a
+        /// real USB reset.
+        pub quiet_shutdown: bool,
+        /// `open()` clears the halt on the two command pipes after claiming
+        /// the interfaces (`WinUsb_ResetPipe` on Windows). On by default on
+        /// Windows.
+        pub clear_command_halt: bool,
+    }
+
     /// Geometry and timestamp of the frame a `poll_*_into` just copied out.
     /// The pixels went straight into the caller's buffer, so this is all that
     /// travels through the bridge.
@@ -240,6 +256,11 @@ mod ffi {
         /// Idempotent — call once at startup.
         fn install_logger(level: u32);
 
+        /// Read and change the lifecycle policy. Process-wide; set it before
+        /// opening a device.
+        fn lifecycle_policy() -> LifecyclePolicy;
+        fn set_lifecycle_policy(policy: LifecyclePolicy);
+
         /// Construct a libfreenect2 context. Cheap; does not yet enumerate.
         fn new_context() -> UniquePtr<Freenect2Ctx>;
 
@@ -357,14 +378,15 @@ mod ffi {
 
 pub use ffi::{
     ColorCameraParams, ColorExposure, ColorPixel, FrameMeta, Freenect2Ctx, Freenect2Dev,
-    IrCameraParams, Registration, StreamStats,
+    IrCameraParams, LifecyclePolicy, Registration, StreamStats,
 };
 pub use ffi::{
     color_exposure, color_params, depth_pipeline, depth_window_min, enumerate, install_logger,
-    ir_params, map_depth_to_color, new_context, new_registration, new_registration_from_params,
-    open_default, poll_depth_into, poll_ir_into, poll_rgb_into, register_bigdepth,
-    set_color_auto_exposure, set_color_manual_exposure, set_color_semi_auto_exposure, start_depth,
-    start_streams, stop_device, stream_stats,
+    ir_params, lifecycle_policy, map_depth_to_color, new_context, new_registration,
+    new_registration_from_params, open_default, poll_depth_into, poll_ir_into, poll_rgb_into,
+    register_bigdepth, set_color_auto_exposure, set_color_manual_exposure,
+    set_color_semi_auto_exposure, set_lifecycle_policy, start_depth, start_streams, stop_device,
+    stream_stats,
 };
 
 /// Length of the color-space depth buffer [`register_bigdepth`] fills:

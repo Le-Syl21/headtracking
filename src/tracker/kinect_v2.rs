@@ -38,7 +38,7 @@ use super::pipeline::{
     DEPTH_MIN_SAMPLES, HeadPixel, Intrinsics, autolevel_gray8_raw, gray8_to_rgb888,
     head_pixel_from_pose_depth,
 };
-use super::{HeadTracker, Pose};
+use super::{HeadTracker, Pose, WaitReason};
 
 pub struct KinectV2Backend {
     // Drop order matters: `device` must run its destructor before `_ctx` so
@@ -67,9 +67,19 @@ impl KinectV2Backend {
         // fast with a readable message instead of a USB-level fight.
         let hwlock = crate::hwlock::HwLock::acquire("kinect-v2").map_err(Error::Busy)?;
         let ctx = Context::new()?;
+        // Drop a stale reason left on this thread by an earlier attempt, so
+        // the one read below belongs to this enumeration.
+        let _ = freenect2::take_last_log_error();
         let count = ctx.enumerate();
         if count <= 0 {
-            return Err(Error::Freenect2(freenect2::Error::NoDevice));
+            // libfreenect2 opens each candidate while enumerating, and counts
+            // one it cannot open as absent. Another program holding the
+            // sensor (WinUSB lets a single process in) is the case worth
+            // telling apart: it clears up by itself once that program lets go.
+            return Err(match freenect2::take_last_log_error() {
+                Some(reason) if is_in_use(&reason) => Error::InUse(reason),
+                _ => Error::Freenect2(freenect2::Error::NoDevice),
+            });
         }
         let device = ctx.open_default()?;
         // Say which depth pipeline opened, before anything else can go wrong.
@@ -227,6 +237,12 @@ impl HeadTracker for KinectV2Backend {
     }
 }
 
+/// libfreenect2's own wording when libusb could not claim the sensor
+/// because something else has it.
+fn is_in_use(reason: &str) -> bool {
+    reason.contains("LIBUSB_ERROR_ACCESS") || reason.contains("LIBUSB_ERROR_BUSY")
+}
+
 /// Errors returned by [`KinectV2Backend::open`].
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -234,6 +250,67 @@ pub enum Error {
     Freenect2(#[from] freenect2::Error),
     #[error("blazepose init: {0}")]
     Blaze(#[from] blazepose::Error),
+    /// Another headtracking process holds our cross-process lock.
     #[error("{0}")]
     Busy(String),
+    /// libusb refused the device: another program (not necessarily ours)
+    /// has it open.
+    #[error("the Kinect v2 is in use by another program: {0}")]
+    InUse(String),
+}
+
+impl Error {
+    /// Whether waiting can fix this, and what to tell the player meanwhile.
+    /// `None` is a failure no retry will change (a model that does not load).
+    #[must_use]
+    pub fn wait_reason(&self) -> Option<WaitReason> {
+        match self {
+            Self::Busy(_) | Self::InUse(_) => Some(WaitReason::DeviceBusy),
+            // Opened, then silent on the first bulk command: the state a
+            // clean stop used to leave the sensor in on Windows.
+            Self::Freenect2(freenect2::Error::StartFailed) => Some(WaitReason::NotResponding),
+            Self::Freenect2(_) => Some(WaitReason::NoCamera),
+            Self::Blaze(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_denied_reads_as_in_use() {
+        // Verbatim from a field log (demo and VPX racing for the sensor).
+        assert!(is_in_use(
+            "[Freenect2Impl] failed to open Kinect v2: @1:2 LIBUSB_ERROR_ACCESS Access denied (insufficient permissions)"
+        ));
+        assert!(!is_in_use(
+            "[Freenect2Impl] failed to open Kinect v2: @2:3 LIBUSB_ERROR_NOT_FOUND Entity not found"
+        ));
+    }
+
+    #[test]
+    fn every_device_failure_is_worth_a_retry() {
+        assert_eq!(
+            Error::Freenect2(freenect2::Error::StartFailed).wait_reason(),
+            Some(WaitReason::NotResponding)
+        );
+        assert_eq!(
+            Error::Freenect2(freenect2::Error::NoDevice).wait_reason(),
+            Some(WaitReason::NoCamera)
+        );
+        assert_eq!(
+            Error::Freenect2(freenect2::Error::OpenFailed).wait_reason(),
+            Some(WaitReason::NoCamera)
+        );
+        assert_eq!(
+            Error::InUse("x".into()).wait_reason(),
+            Some(WaitReason::DeviceBusy)
+        );
+        assert_eq!(
+            Error::Busy("x".into()).wait_reason(),
+            Some(WaitReason::DeviceBusy)
+        );
+    }
 }

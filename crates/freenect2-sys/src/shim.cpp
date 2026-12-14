@@ -10,6 +10,11 @@
 #include <cstring>
 #include <limits>
 
+// Defined in the vendored libfreenect2.cpp by build.rs
+// (patch_libfreenect2_lifecycle). C linkage so the name is stable.
+extern "C" int freenect2_sys_quiet_shutdown;
+extern "C" int freenect2_sys_clear_command_halt;
+
 namespace freenect2_shim {
 
 namespace {
@@ -48,6 +53,18 @@ void install_logger(uint32_t level) {
     // current logger.
     libfreenect2::setGlobalLogger(new RustLogger(
         static_cast<libfreenect2::Logger::Level>(level)));
+}
+
+LifecyclePolicy lifecycle_policy() {
+    LifecyclePolicy p{};
+    p.quiet_shutdown = freenect2_sys_quiet_shutdown != 0;
+    p.clear_command_halt = freenect2_sys_clear_command_halt != 0;
+    return p;
+}
+
+void set_lifecycle_policy(LifecyclePolicy policy) {
+    freenect2_sys_quiet_shutdown = policy.quiet_shutdown ? 1 : 0;
+    freenect2_sys_clear_command_halt = policy.clear_command_halt ? 1 : 0;
 }
 
 bool IrDepthSink::onNewFrame(libfreenect2::Frame::Type type,

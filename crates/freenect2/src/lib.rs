@@ -30,8 +30,8 @@ use parking_lot::Mutex;
 
 use freenect2_sys as sys;
 pub use freenect2_sys::{
-    BIGDEPTH_LEN, ColorCameraParams, ColorExposure, DepthFrame, IrCameraParams, IrFrame, RgbFrame,
-    StreamStats, take_last_log_error,
+    BIGDEPTH_LEN, ColorCameraParams, ColorExposure, DepthFrame, IrCameraParams, IrFrame,
+    LifecyclePolicy, RgbFrame, StreamStats, take_last_log_error,
 };
 
 /// Samples in one Kinect v2 depth or IR frame (512 × 424).
@@ -156,7 +156,67 @@ fn ensure_logger_installed() {
             })
             .unwrap_or(3);
         sys::install_logger(level);
+        apply_lifecycle_policy();
     });
+}
+
+/// Environment switches over the device lifecycle policy, for A/B testing on
+/// a tester's machine without a rebuild:
+///
+/// * `HT_KINECT_V2_FULL_STOP=1` — send libfreenect2's firmware sleep sequence
+///   on stop/close again (the pre-fix behaviour, Windows default off).
+/// * `HT_KINECT_V2_QUIET_STOP=1` — the opposite, on any OS.
+/// * `HT_KINECT_V2_PIPE_RESET=0|1` — clear the command pipes' halt on open.
+pub const ENV_FULL_STOP: &str = "HT_KINECT_V2_FULL_STOP";
+pub const ENV_QUIET_STOP: &str = "HT_KINECT_V2_QUIET_STOP";
+pub const ENV_PIPE_RESET: &str = "HT_KINECT_V2_PIPE_RESET";
+
+/// The policy the environment asks for, starting from the build's default.
+/// Pure, so the precedence is testable without touching the process
+/// environment.
+fn policy_from_env(
+    default: LifecyclePolicy,
+    var: impl Fn(&str) -> Option<String>,
+) -> LifecyclePolicy {
+    let flag = |name: &str| {
+        var(name).map(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            !(v.is_empty() || v == "0" || v == "false" || v == "no" || v == "off")
+        })
+    };
+    let mut p = default;
+    if flag(ENV_QUIET_STOP) == Some(true) {
+        p.quiet_shutdown = true;
+    }
+    // The diagnostic override wins: it exists to reproduce the old failure.
+    if flag(ENV_FULL_STOP) == Some(true) {
+        p.quiet_shutdown = false;
+    }
+    if let Some(on) = flag(ENV_PIPE_RESET) {
+        p.clear_command_halt = on;
+    }
+    p
+}
+
+fn apply_lifecycle_policy() {
+    let default = sys::lifecycle_policy();
+    let policy = policy_from_env(default, |k| std::env::var(k).ok());
+    if policy != default {
+        sys::set_lifecycle_policy(policy);
+    }
+    tracing::info!(
+        quiet_shutdown = policy.quiet_shutdown,
+        clear_command_halt = policy.clear_command_halt,
+        overridden = policy != default,
+        "kinect-v2 device lifecycle policy"
+    );
+}
+
+/// The lifecycle policy in force (see `freenect2_sys::LifecyclePolicy`).
+#[must_use]
+pub fn lifecycle_policy() -> LifecyclePolicy {
+    ensure_logger_installed();
+    sys::lifecycle_policy()
 }
 
 impl Context {
@@ -448,6 +508,76 @@ pub enum Error {
     StartFailed,
     #[error("libfreenect2 stop returned false")]
     StopFailed,
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |k| owned.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+    }
+
+    const WINDOWS: LifecyclePolicy = LifecyclePolicy {
+        quiet_shutdown: true,
+        clear_command_halt: true,
+    };
+    const LINUX: LifecyclePolicy = LifecyclePolicy {
+        quiet_shutdown: false,
+        clear_command_halt: false,
+    };
+
+    #[test]
+    fn no_variable_keeps_the_build_default() {
+        assert_eq!(policy_from_env(WINDOWS, env(&[])), WINDOWS);
+        assert_eq!(policy_from_env(LINUX, env(&[])), LINUX);
+    }
+
+    #[test]
+    fn full_stop_brings_back_the_old_sequence() {
+        let p = policy_from_env(WINDOWS, env(&[(ENV_FULL_STOP, "1")]));
+        assert!(!p.quiet_shutdown);
+        assert!(p.clear_command_halt, "only the stop half is reverted");
+    }
+
+    #[test]
+    fn full_stop_wins_over_quiet_stop() {
+        let p = policy_from_env(LINUX, env(&[(ENV_FULL_STOP, "1"), (ENV_QUIET_STOP, "1")]));
+        assert!(!p.quiet_shutdown);
+    }
+
+    #[test]
+    fn quiet_stop_and_pipe_reset_can_be_forced_anywhere() {
+        let p = policy_from_env(
+            LINUX,
+            env(&[(ENV_QUIET_STOP, "yes"), (ENV_PIPE_RESET, "1")]),
+        );
+        assert_eq!(p, WINDOWS);
+        let p = policy_from_env(WINDOWS, env(&[(ENV_PIPE_RESET, "0")]));
+        assert!(!p.clear_command_halt);
+    }
+
+    #[test]
+    fn falsy_values_do_not_flip_anything() {
+        for v in ["0", "false", "OFF", "no", ""] {
+            let p = policy_from_env(WINDOWS, env(&[(ENV_FULL_STOP, v)]));
+            assert_eq!(p, WINDOWS, "value {v:?}");
+        }
+    }
+
+    /// The default compiled into the patched libfreenect2 is the one the fix
+    /// rests on: quiet on Windows, upstream behaviour elsewhere.
+    #[test]
+    fn build_default_matches_the_platform() {
+        let p = freenect2_sys::lifecycle_policy();
+        let windows = cfg!(windows);
+        assert_eq!(p.quiet_shutdown, windows);
+        assert_eq!(p.clear_command_halt, windows);
+    }
 }
 
 #[cfg(test)]

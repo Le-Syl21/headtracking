@@ -32,6 +32,7 @@ fn main() {
     // the resolved absolute path.
     patch_libfreenect2_resource_tool_path(&vendor_dir);
     patch_libfreenect2_icdl_version_clash(&vendor_dir);
+    patch_libfreenect2_lifecycle(&vendor_dir);
 
     // libfreenect2's CMakeLists `find_package(TurboJPEG REQUIRED)` — point it
     // at the vendored libjpeg-turbo built by `turbojpeg-sys` so we don't need
@@ -390,6 +391,127 @@ fn patch_libfreenect2_icdl_version_clash(vendor_dir: &Path) {
         }
         let _ = std::fs::write(&path, original.replace(target, replacement));
     }
+}
+
+/// Make the Kinect v2 restartable inside one process on Windows.
+///
+/// libfreenect2's `stop()` and `close()` put the sensor to sleep with a
+/// sequence of firmware commands (`StopCommand`, `SetStreamDisabled`, mode
+/// toggles, a USB function suspend). That is harmless on Linux because every
+/// `openDevice()` starts with `libusb_reset_device()`, which there is a real
+/// USB port reset and wakes the firmware up from whatever it was left in. On
+/// Windows it is not: with the WinUSB driver `libusb_reset_device()` only
+/// resets the pipes of *claimed* interfaces, and libfreenect2 calls it before
+/// claiming any, so it does nothing at all. The next open then finds a sensor
+/// that no longer answers bulk commands (`LIBUSB_ERROR_TIMEOUT` on the first
+/// one) until something resets the port for real: a reboot, a driver
+/// reinstall, a power cycle. Field log 2026-12-11 (Windows 10, WinUSB): table
+/// one tracks, table two times out on `ReadFirmwareVersions` right after a
+/// clean stop/close, while the demo, which never stops the sensor (the process
+/// just exits), reopens it every time.
+///
+/// So the patched library can stop *quietly*: cancel the transfers and park
+/// the IR interface on alternate setting 0 (host-side only, the same two
+/// steps the first half of `stop()` already does), and skip every command that
+/// changes the firmware's state, in `stop()` and in `close()`. The sensor is
+/// then left exactly as a process exit leaves it, which is the state the
+/// start sequence is known to recover from. The cost is that its IR emitters
+/// stay lit until the next start or a power cycle.
+///
+/// It also clears the halt on the two command pipes right after claiming the
+/// interfaces: on WinUSB that is `WinUsb_ResetPipe`, i.e. the part of a reset
+/// Windows does let us do, which resynchronises host and device on the bulk
+/// endpoints a previous owner may have left mid-transaction.
+///
+/// Both are runtime switches (`freenect2_sys_quiet_shutdown`,
+/// `freenect2_sys_clear_command_halt`), on by default on Windows only, so a
+/// tester can A/B them without a rebuild — see `freenect2::LifecyclePolicy`.
+///
+/// Unlike the patches above this one fails the build when it cannot apply:
+/// silently shipping the unpatched library would ship the bug.
+fn patch_libfreenect2_lifecycle(vendor_dir: &Path) {
+    const MARKER: &str = "// freenect2-sys: device lifecycle policy";
+    let path = vendor_dir.join("src/libfreenect2.cpp");
+    let original = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("freenect2-sys: cannot read {}: {e}", path.display()));
+    if original.contains(MARKER) {
+        return;
+    }
+    let edits: [(&str, String); 4] = [
+        // 1. The two switches, with C linkage so the shim can reach them.
+        (
+            "using namespace libfreenect2::protocol;\n",
+            format!(
+                "using namespace libfreenect2::protocol;\n\n\
+                 {MARKER} (patched in by crates/freenect2-sys/build.rs)\n\
+                 extern \"C\" {{\n\
+                 #if defined(_WIN32) || defined(__WIN32__) || defined(__WINDOWS__)\n\
+                 int freenect2_sys_quiet_shutdown = 1;\n\
+                 int freenect2_sys_clear_command_halt = 1;\n\
+                 #else\n\
+                 int freenect2_sys_quiet_shutdown = 0;\n\
+                 int freenect2_sys_clear_command_halt = 0;\n\
+                 #endif\n\
+                 }}\n"
+            ),
+        ),
+        // 2. open(): resync the command pipes once the interfaces are ours.
+        (
+            "  has_usb_interfaces_ = true;\n",
+            "  has_usb_interfaces_ = true;\n\
+             \n\
+             \x20 if(freenect2_sys_clear_command_halt)\n\
+             \x20 {\n\
+             \x20   int r_in = libusb_clear_halt(usb_device_handle_, 0x81);\n\
+             \x20   int r_out = libusb_clear_halt(usb_device_handle_, 0x02);\n\
+             \x20   LOG_INFO << \"command pipes reset (in: \" << libusb_error_name(r_in) << \", out: \" << libusb_error_name(r_out) << \")\";\n\
+             \x20 }\n"
+                .to_string(),
+        ),
+        // 3. stop(): host side only, then leave the firmware alone.
+        (
+            "  if (usb_control_.setIrInterfaceState(UsbControl::Disabled) != UsbControl::Success) return false;\n\
+             \n\
+             \x20 CommandTransaction::Result result;\n",
+            "  if (usb_control_.setIrInterfaceState(UsbControl::Disabled) != UsbControl::Success) return false;\n\
+             \n\
+             \x20 if(freenect2_sys_quiet_shutdown)\n\
+             \x20 {\n\
+             \x20   state_ = Open;\n\
+             \x20   LOG_INFO << \"stopped (transfers only; firmware left running so a later open can restart it)\";\n\
+             \x20   return true;\n\
+             \x20 }\n\
+             \n\
+             \x20 CommandTransaction::Result result;\n"
+                .to_string(),
+        ),
+        // 4. close(): same, for the two mode commands it sends on its own.
+        (
+            "  CommandTransaction::Result result;\n\
+             \x20 command_tx_.execute(SetModeEnabledWith0x00640064Command(nextCommandSeq()), result);\n\
+             \x20 command_tx_.execute(SetModeDisabledCommand(nextCommandSeq()), result);\n",
+            "  CommandTransaction::Result result;\n\
+             \x20 if(!freenect2_sys_quiet_shutdown)\n\
+             \x20 {\n\
+             \x20 command_tx_.execute(SetModeEnabledWith0x00640064Command(nextCommandSeq()), result);\n\
+             \x20 command_tx_.execute(SetModeDisabledCommand(nextCommandSeq()), result);\n\
+             \x20 }\n"
+                .to_string(),
+        ),
+    ];
+    let mut patched = original;
+    for (target, replacement) in &edits {
+        let hits = patched.matches(target).count();
+        assert!(
+            hits == 1,
+            "freenect2-sys: lifecycle patch expected exactly one match in {} and found {hits} for:\n{target}\n\
+             The vendored libfreenect2 changed; update patch_libfreenect2_lifecycle.",
+            path.display()
+        );
+        patched = patched.replacen(target, replacement, 1);
+    }
+    std::fs::write(&path, patched)
+        .unwrap_or_else(|e| panic!("freenect2-sys: cannot write {}: {e}", path.display()));
 }
 
 fn patch_libfreenect2_resource_tool_path(vendor_dir: &Path) {

@@ -178,3 +178,15 @@ pub enum Error {
     #[error("{0}")]
     Busy(String),
 }
+
+impl Error {
+    /// Whether waiting can fix this — see `kinect_v2::Error::wait_reason`.
+    #[must_use]
+    pub fn wait_reason(&self) -> Option<super::WaitReason> {
+        match self {
+            Self::Busy(_) => Some(super::WaitReason::DeviceBusy),
+            Self::Freenect(_) => Some(super::WaitReason::NoCamera),
+            Self::Blaze(_) => None,
+        }
+    }
+}

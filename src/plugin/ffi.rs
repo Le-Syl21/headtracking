@@ -7,6 +7,7 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use tracing::{error, info, warn};
@@ -21,7 +22,7 @@ use super::vpx_sys::{
 use crate::camera::mapping::{MappingParams, ViewMode, pose_delta_to_view_delta};
 use crate::config;
 use crate::tracker::session::TrackerSession;
-use crate::tracker::{Pose, TrackingFault};
+use crate::tracker::{Pose, TrackingFault, WaitReason};
 
 /// Lifecycle state captured at `PluginLoad` and torn down at `PluginUnload`.
 struct PluginState {
@@ -80,9 +81,10 @@ struct GameSession {
     /// Lockbar-button hold tracking for the long-press recenter.
     lockbar_held_since: Option<Instant>,
     recentered_this_hold: bool,
-    /// One-shot text pushed as a native VPX notification on the next
-    /// frame (startup summary; built off the main thread).
-    pending_note: Option<std::ffi::CString>,
+    /// Whether this session turned VPX's static prerendering off. Only a
+    /// session that is actually tracking does, so a table played while the
+    /// camera is still being waited for keeps the optimisation.
+    prerender_off: bool,
     /// Set once the live anchor calibration's camera-pose notification has
     /// been pushed (the tracker thread fills the result asynchronously).
     calib_notified: bool,
@@ -150,6 +152,13 @@ static GAME: Mutex<Option<GameSession>> = Mutex::new(None);
 /// that simply never responds, and nothing anywhere says why.
 static PENDING_FAULT: Mutex<Option<TrackingFault>> = Mutex::new(None);
 
+/// Whether a tracker session was started since this plugin instance was
+/// loaded. VPX loads plugins with each table and sends `OnGameStart` right
+/// after; but a player who switches the plugin off and back on in the middle
+/// of a game gets a fresh load and no `OnGameStart`. The first frame after
+/// such a load starts the session instead (see `apply_pose_to_view`).
+static SESSION_STARTED: AtomicBool = AtomicBool::new(false);
+
 /// `dlsym` target invoked by VPX after loading the cdylib.
 ///
 /// # Safety
@@ -175,6 +184,7 @@ pub unsafe extern "C" fn HeadTrackingPluginLoad(session_id: u32, api: *const Msg
             return;
         }
 
+        SESSION_STARTED.store(false, Ordering::Relaxed);
         // SAFETY: caller contract — `api` is non-null and valid for the
         // lifetime of the plugin session.
         if let Err(err) = unsafe { do_load(session_id, api) } {
@@ -421,52 +431,43 @@ extern "C" fn on_game_start(_msg_id: u32, _context: *mut c_void, _data: *mut c_v
             smoothing = ?cfg.smoothing,
             "spawning tracker session with current config"
         );
-        match TrackerSession::spawn(&cfg) {
-            Ok(tracker) => {
-                let backend = tracker.backend_name();
-                // One-shot startup notification: which camera the plugin is
-                // tracking on, the derived camera pose when a fixed anchor
-                // calibration exists, and the host settings worth checking —
-                // all without the player opening a single menu.
-                let pending_note = startup_note(tracker.device_label(), backend, &cfg);
-                *GAME.lock() = Some(GameSession {
-                    tracker,
-                    baseline: None,
-                    applied: [0.0; 3],
-                    last_pose_ts: 0,
-                    last_pose_seen: Instant::now(),
-                    lockbar_held_since: None,
-                    recentered_this_hold: false,
-                    pending_note,
-                    calib_notified: false,
-                    cab: None,
-                    ease: None,
-                    was_lost: true,
-                    was_absolute: false,
-                    last_written: None,
-                    host_edit_at: None,
-                });
-                // A continuously moving camera invalidates VPX's static
-                // prerender pass — disable it like the in-game POV page does.
-                let vpx_ptr = STATE.lock().as_ref().map_or(ptr::null_mut(), |s| s.vpx_api);
-                if !vpx_ptr.is_null() {
-                    // SAFETY: API pointer valid for the plugin session.
-                    if let Some(disable) = unsafe { (*vpx_ptr).DisableStaticPrerendering } {
-                        // SAFETY: plain int argument per the FFI contract.
-                        unsafe { disable(1) };
-                    }
-                }
-                info!(backend, "tracker session active (static prerender off)");
-            }
-            Err(err) => {
-                warn!(?err, "tracker session failed to start; running passthrough");
-                // Passthrough is the right behaviour, but a silent one: the
-                // table plays with a fixed view and nothing tells the player
-                // the camera is the reason.
-                *PENDING_FAULT.lock() = Some(TrackingFault::NoCamera);
-            }
-        }
+        start_session(&cfg);
     }));
+}
+
+/// Start the tracker session for the current game. Returns at once: the
+/// device is opened, and retried until it answers, on the tracker thread.
+fn start_session(cfg: &config::Config) {
+    SESSION_STARTED.store(true, Ordering::Relaxed);
+    match TrackerSession::spawn(cfg) {
+        Ok(tracker) => {
+            *GAME.lock() = Some(GameSession {
+                tracker,
+                baseline: None,
+                applied: [0.0; 3],
+                last_pose_ts: 0,
+                last_pose_seen: Instant::now(),
+                lockbar_held_since: None,
+                recentered_this_hold: false,
+                prerender_off: false,
+                calib_notified: false,
+                cab: None,
+                ease: None,
+                was_lost: true,
+                was_absolute: false,
+                last_written: None,
+                host_edit_at: None,
+            });
+            info!(backend = ?cfg.backend, "tracker session started; opening the camera");
+        }
+        Err(err) => {
+            warn!(?err, "tracker session failed to start; running passthrough");
+            // Passthrough is the right behaviour, but a silent one: the
+            // table plays with a fixed view and nothing tells the player
+            // the camera is the reason.
+            *PENDING_FAULT.lock() = Some(TrackingFault::NoCamera);
+        }
+    }
 }
 
 extern "C" fn on_game_end(_msg_id: u32, _context: *mut c_void, _data: *mut c_void) {
@@ -539,6 +540,13 @@ fn apply_pose_to_view() {
         }
     }
 
+    // Switched back on mid-game: no `OnGameStart` is coming for this load,
+    // and a frame being prepared means a game is running.
+    if !SESSION_STARTED.load(Ordering::Relaxed) {
+        info!("plugin loaded during a game; starting the tracker session now");
+        start_session(&config::current());
+    }
+
     let mut game_guard = GAME.lock();
     let Some(game) = game_guard.as_mut() else {
         return;
@@ -551,10 +559,45 @@ fn apply_pose_to_view() {
     // this session is gone.
     if let Some(fault) = game.tracker.take_fault() {
         *PENDING_FAULT.lock() = Some(fault);
+        let prerender_off = game.prerender_off;
         *game_guard = None;
         drop(game_guard);
-        restore_static_prerendering(vpx_api_ptr);
+        if prerender_off {
+            restore_static_prerendering(vpx_api_ptr);
+        }
         return;
+    }
+
+    // Still waiting for the camera: say why, once per change of reason. The
+    // session keeps retrying on its own, so the note says what to do, not
+    // "restart the table".
+    if let Some(reason) = game.tracker.take_notice() {
+        // SAFETY: API pointer valid for the plugin session.
+        let vpx = unsafe { &*vpx_api_ptr };
+        if let Some(note) = wait_note(reason) {
+            notify(vpx, &note, STARTUP_NOTE_MS, true);
+        }
+    }
+
+    // The camera answered: announce it, and only now turn the static
+    // prerender off — a continuously moving camera invalidates that pass.
+    if let Some(label) = game.tracker.take_went_live() {
+        let backend = game.tracker.backend_name();
+        info!(
+            backend,
+            device = label,
+            "tracker session active (static prerender off)"
+        );
+        // SAFETY: API pointer valid for the plugin session.
+        let vpx = unsafe { &*vpx_api_ptr };
+        if let Some(disable) = vpx.DisableStaticPrerendering {
+            // SAFETY: plain int argument per the FFI contract.
+            unsafe { disable(1) };
+            game.prerender_off = true;
+        }
+        if let Some(note) = startup_note(label, backend) {
+            notify(vpx, &note, STARTUP_NOTE_MS, false);
+        }
     }
 
     // SAFETY: vpx_api_ptr was set non-null at load time and the host keeps
@@ -567,11 +610,6 @@ fn apply_pose_to_view() {
         return;
     };
 
-    // One-shot startup notification (built at game start). Long enough to
-    // read the setup reminders without pausing the game.
-    if let Some(note) = game.pending_note.take() {
-        notify(vpx, &note, STARTUP_NOTE_MS, false);
-    }
     if let Some((note, needs_action)) = RELOCATE_NOTE.lock().take() {
         notify(vpx, &note, STARTUP_NOTE_MS, needs_action);
     }
@@ -904,7 +942,30 @@ fn fault_note(fault: TrackingFault) -> Option<std::ffi::CString> {
     std::ffi::CString::new(text).ok()
 }
 
-fn startup_note(device: &str, _backend: &str, _cfg: &config::Config) -> Option<std::ffi::CString> {
+/// What a player reads while the session waits for its camera. Each one
+/// says the wait ends by itself, because it does.
+fn wait_note(reason: WaitReason) -> Option<std::ffi::CString> {
+    let text = match reason {
+        WaitReason::NoCamera => {
+            "Head tracking is waiting for a camera: none answered yet. Check that the \
+             Kinect or webcam is plugged in and powered and that its driver is installed. \
+             Tracking starts by itself as soon as it answers."
+        }
+        WaitReason::DeviceBusy => {
+            "Head tracking is waiting: another program is using the camera (the \
+             head-tracking demo, a capture tool, another VPX). Close it and tracking \
+             starts by itself."
+        }
+        WaitReason::NotResponding => {
+            "Head tracking is waiting: the Kinect v2 is not responding. Unplug the \
+             Kinect's power adapter for 10 seconds and plug it back in; tracking starts \
+             by itself, no reboot needed."
+        }
+    };
+    std::ffi::CString::new(text).ok()
+}
+
+fn startup_note(device: &str, _backend: &str) -> Option<std::ffi::CString> {
     let text = format!(
         "Head tracking: {device} active\
          \nCheck your VPX setup: lockbar width + screen inclination \
@@ -1268,7 +1329,8 @@ fn own_library_path() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        TrackingFault, VPXViewSetupDef, fault_note, host_native_path, in_player_box, player_to_view,
+        TrackingFault, VPXViewSetupDef, WaitReason, fault_note, host_native_path, in_player_box,
+        player_to_view, wait_note,
     };
     use crate::camera::units::{mm_to_vpu, vpu_to_mm};
 
@@ -1344,6 +1406,26 @@ mod tests {
             assert!(
                 text.starts_with("Head tracking off"),
                 "a fault note has to open by saying tracking stopped: {text:?}"
+            );
+        }
+    }
+
+    /// Every wait reason has wording, and none of it asks for a reboot or a
+    /// table restart: the session recovers by itself.
+    #[test]
+    fn every_wait_reason_has_a_self_healing_note() {
+        for reason in [
+            WaitReason::NoCamera,
+            WaitReason::DeviceBusy,
+            WaitReason::NotResponding,
+        ] {
+            let note = wait_note(reason).unwrap_or_else(|| panic!("no wording for {reason:?}"));
+            let text = note.to_str().expect("utf-8");
+            assert!(text.contains("by itself"), "{reason:?}: {text}");
+            assert!(!text.contains("restart the table"), "{reason:?}: {text}");
+            assert!(
+                !text.to_lowercase().contains("reboot your"),
+                "{reason:?}: {text}"
             );
         }
     }
