@@ -109,8 +109,9 @@ mod ffi {
         /// real USB reset.
         pub quiet_shutdown: bool,
         /// `open()` clears the halt on the two command pipes after claiming
-        /// the interfaces (`WinUsb_ResetPipe` on Windows). On by default on
-        /// Windows.
+        /// the interfaces (`WinUsb_ResetPipe` on Windows). Off by default: on
+        /// a Windows cabinet it desynchronised the command pipe and broke
+        /// even the first start (0.0.49).
         pub clear_command_halt: bool,
     }
 

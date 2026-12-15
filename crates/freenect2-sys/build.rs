@@ -424,8 +424,13 @@ fn patch_libfreenect2_icdl_version_clash(vendor_dir: &Path) {
 /// endpoints a previous owner may have left mid-transaction.
 ///
 /// Both are runtime switches (`freenect2_sys_quiet_shutdown`,
-/// `freenect2_sys_clear_command_halt`), on by default on Windows only, so a
-/// tester can A/B them without a rebuild — see `freenect2::LifecyclePolicy`.
+/// `freenect2_sys_clear_command_halt`), so a tester can A/B them without a
+/// rebuild — see `freenect2::LifecyclePolicy`. The quiet stop is on by default
+/// on Windows only. The pipe reset is off everywhere: on a tester's Windows
+/// cabinet (0.0.49) it broke even the first start — the first command
+/// exchange then reads the previous command's response ("wrong sequence
+/// number! expected: 3 got: 2", then LIBUSB_ERROR_IO / TIMEOUT), i.e. the
+/// reset leaves host and device out of step instead of resynchronising them.
 ///
 /// Unlike the patches above this one fails the build when it cannot apply:
 /// silently shipping the unpatched library would ship the bug.
@@ -447,7 +452,7 @@ fn patch_libfreenect2_lifecycle(vendor_dir: &Path) {
                  extern \"C\" {{\n\
                  #if defined(_WIN32) || defined(__WIN32__) || defined(__WINDOWS__)\n\
                  int freenect2_sys_quiet_shutdown = 1;\n\
-                 int freenect2_sys_clear_command_halt = 1;\n\
+                 int freenect2_sys_clear_command_halt = 0;\n\
                  #else\n\
                  int freenect2_sys_quiet_shutdown = 0;\n\
                  int freenect2_sys_clear_command_halt = 0;\n\

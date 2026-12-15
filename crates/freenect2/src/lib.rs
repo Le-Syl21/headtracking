@@ -524,7 +524,7 @@ mod lifecycle_tests {
 
     const WINDOWS: LifecyclePolicy = LifecyclePolicy {
         quiet_shutdown: true,
-        clear_command_halt: true,
+        clear_command_halt: false,
     };
     const LINUX: LifecyclePolicy = LifecyclePolicy {
         quiet_shutdown: false,
@@ -540,8 +540,7 @@ mod lifecycle_tests {
     #[test]
     fn full_stop_brings_back_the_old_sequence() {
         let p = policy_from_env(WINDOWS, env(&[(ENV_FULL_STOP, "1")]));
-        assert!(!p.quiet_shutdown);
-        assert!(p.clear_command_halt, "only the stop half is reverted");
+        assert_eq!(p, LINUX, "only the stop half differs from upstream");
     }
 
     #[test]
@@ -556,9 +555,9 @@ mod lifecycle_tests {
             LINUX,
             env(&[(ENV_QUIET_STOP, "yes"), (ENV_PIPE_RESET, "1")]),
         );
+        assert!(p.quiet_shutdown && p.clear_command_halt);
+        let p = policy_from_env(p, env(&[(ENV_PIPE_RESET, "0")]));
         assert_eq!(p, WINDOWS);
-        let p = policy_from_env(WINDOWS, env(&[(ENV_PIPE_RESET, "0")]));
-        assert!(!p.clear_command_halt);
     }
 
     #[test]
@@ -570,13 +569,14 @@ mod lifecycle_tests {
     }
 
     /// The default compiled into the patched libfreenect2 is the one the fix
-    /// rests on: quiet on Windows, upstream behaviour elsewhere.
+    /// rests on: quiet on Windows, upstream behaviour elsewhere, and no pipe
+    /// reset anywhere (it broke the first start on a Windows cabinet, 0.0.49).
     #[test]
     fn build_default_matches_the_platform() {
         let p = freenect2_sys::lifecycle_policy();
         let windows = cfg!(windows);
         assert_eq!(p.quiet_shutdown, windows);
-        assert_eq!(p.clear_command_halt, windows);
+        assert!(!p.clear_command_halt);
     }
 }
 
