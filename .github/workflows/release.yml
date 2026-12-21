@@ -462,7 +462,11 @@ jobs:
           mkdir -p "$stage"
           cp "target/${{ matrix.target }}/release/${{ matrix.plugin_lib }}" "$stage/"
           cp "target/${{ matrix.target }}/release/${{ matrix.demo_bin }}" "$stage/"
-          cp plugin.cfg "$stage/"
+          # The manifest carries the release version, whatever the copy in
+          # the repo says (it was left at 0.0.40 from 0.0.41 to 0.0.50, #21).
+          # perl rather than sed -i: the macOS runners have BSD sed.
+          perl -pe "s/^version = \".*\"/version = \"$version\"/" plugin.cfg > "$stage/plugin.cfg"
+          grep -qx "version = \"$version\"" "$stage/plugin.cfg" || { echo "::error::plugin.cfg has no version line to stamp"; exit 1; }
           [ -f LICENSE ] && cp LICENSE "$stage/" || true
           [ -f README.md ] && cp README.md "$stage/" || true
           if [[ "${{ matrix.target }}" == "x86_64-pc-windows-msvc" ]]; then
