@@ -4027,8 +4027,23 @@ impl Drop for CaptureWorker {
 /// Longest the GL thread waits for the capture thread to resolve `Startup`
 /// before declaring the open failed — generous cover over the internal
 /// bounce/settle budget so a wedged thread can't hang the switch machine.
-const STARTUP_TIMEOUT: Duration =
-    Duration::from_millis(FIRST_FRAME_WAIT.as_millis() as u64 * (MAX_STREAM_BOUNCES as u64 + 2));
+///
+/// The clock starts at spawn, so it also covers opening the device. A Kinect
+/// v2 that has sat idle for hours spends over five seconds in
+/// `Freenect2Device::start` alone (5.4 s measured on Windows, Dec 2026) — the
+/// old 4.5 s budget gave up on a device that was about to stream. Only a wedged
+/// thread should hit this, so it is a floor of 20 s, not a tight bound.
+const STARTUP_TIMEOUT: Duration = {
+    let bounces = Duration::from_millis(
+        FIRST_FRAME_WAIT.as_millis() as u64 * (MAX_STREAM_BOUNCES as u64 + 2),
+    );
+    let floor = Duration::from_secs(20);
+    if bounces.as_millis() > floor.as_millis() {
+        bounces
+    } else {
+        floor
+    }
+};
 
 /// The capture thread: open the device here (so its handle never leaves this
 /// thread), confirm the stream flows, then poll → publish until stopped.
