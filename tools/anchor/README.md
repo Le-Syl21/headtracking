@@ -74,7 +74,7 @@ python lines_to_yolo.py \
 # -> models/anchor_rgb.onnx
 ```
 
-Uses `yolo11n-pose`, geometric augmentation off, and **batch ≥ 16**.
+Uses `yolo11n-pose`, geometric augmentation off, and **batch ≥ 16** (12 is the most an 8 GB GPU fits at `imgsz=1280`; with dozens of images it still converges).
 
 ### 4. Benchmark BEFORE shipping — `eval_dir`
 
@@ -132,11 +132,28 @@ Three non-obvious traps, all now baked into the scripts:
 
 ### Status
 
-The embedded production model (`crates/anchor/models/anchor.onnx`) is the
-**Aug 2026 extended-dataset retrain**, benchmarked over the capture corpus
-before shipping. It still only knows a handful of cabinets — contributions
-of cabinet captures/annotated photos are the single biggest thing that
-moves this forward, see the main README.
+Two models are embedded: `crates/anchor/models/anchor-ir.onnx` (Kinect IR,
+rendered like `prepare_ir`) and `anchor-rgb.onnx` (colour / webcam). Until
+0.0.50 both files were the same colour model, so the IR stream ran a model
+that had never seen an IR frame.
+
+**Dec 2026 retrain** on the full hand-annotated drop (348 images, 106
+captures): 74 IR and 86 colour training images, `imgsz=1280`, batch 12 on a
+GTX 1080. Measured first on a 20 % held-out split it never saw, per line
+(share of lines within 2 % of the image width of the hand-drawn line):
+
+| | IR (15 held-out) | colour (17 held-out) |
+|---|---|---|
+| detected | 15/15 (old: 6/15) | 17/17 (old: 16/17) |
+| sideleft | 80 % · 1.9° | 65 % · 7.9° |
+| sideright | 80 % · 2.0° | 47 % · 2.6° |
+| lockbar_player | 80 % · 0.8° | 47 % · 1.5° |
+| lockbar_screen | 73 % · 0.5° | 59 % · 2.1° |
+
+The shipped weights were then retrained on 100 % of the images with fixed
+epochs (IR 110, colour 80). It still only knows a handful of cabinets —
+contributions of cabinet captures are the single biggest thing that moves
+this forward, see the main README.
 
 ---
 
@@ -217,7 +234,7 @@ python lines_to_yolo.py \
 ```
 
 Utilise `yolo11n-pose`, augmentation géométrique désactivée, et
-**batch ≥ 16**.
+**batch ≥ 16** (12 au maximum sur un GPU de 8 Go en `imgsz=1280` ; avec quelques dizaines d'images, ça converge quand même).
 
 ### 4. Mesurer AVANT d'embarquer — `eval_dir`
 
@@ -266,8 +283,17 @@ Trois pièges non évidents, désormais intégrés aux scripts :
 
 ### État
 
-Le modèle de production embarqué (`crates/anchor/models/anchor.onnx`) est
-le **réentraînement d'août 2026 sur dataset étendu**, mesuré sur le corpus
-de captures avant embarquement. Il ne connaît encore qu'une poignée de
-cabs — les contributions de relevés et de photos annotées restent LE
-levier n°1 du projet, voir le README principal.
+Deux modèles sont embarqués : `crates/anchor/models/anchor-ir.onnx` (IR
+Kinect, rendu comme `prepare_ir`) et `anchor-rgb.onnx` (couleur / webcam).
+Jusqu'à la 0.0.50 les deux fichiers étaient le même modèle couleur : le flux
+IR tournait avec un modèle qui n'avait jamais vu d'image IR.
+
+**Réentraînement de déc. 2026** sur tout le lot annoté à la main (348
+images, 106 captures) : 74 images IR et 86 couleur, `imgsz=1280`, batch 12
+sur GTX 1080. Mesuré d'abord sur 20 % de captures jamais vues (part des
+lignes à moins de 2 % de la largeur de l'image de la ligne tracée) : IR
+15/15 détectées (ancien 6/15), 73–80 % des lignes ; couleur 17/17, 47–65 %.
+Les poids livrés ont ensuite été réentraînés sur 100 % des images, à nombre
+de passes fixe (IR 110, couleur 80). Il ne connaît encore qu'une poignée de
+cabs — les contributions de captures restent LE levier n°1 du projet, voir
+le README principal.
