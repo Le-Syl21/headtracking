@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "headtracking"
-version = "0.0.51"
+version = "0.0.52"
 dependencies = [
  "anchor",
  "arc-swap",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "headtracking-demo"
-version = "0.0.51"
+version = "0.0.52"
 dependencies = [
  "anchor",
  "arc-swap",
