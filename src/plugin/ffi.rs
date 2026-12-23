@@ -1001,12 +1001,24 @@ struct SetupCheck {
     /// The table plays in the Window POV layout (the only one with true
     /// in-table parallax: Camera/Legacy slide the whole render instead).
     window_layout: bool,
-    /// The Window layout's rotation is 0.
-    rotation_zero: bool,
+    /// The Window layout is not turned away from the player.
+    rotation_ok: bool,
     /// `LockbarWidth` was measured, not left at VPX's default.
     lockbar_width: bool,
     /// `ScreenInclination` was entered.
     screen_inclination: bool,
+}
+
+/// Whether the Window layout's rotation is certainly not the 0 it should be.
+///
+/// VPX used to report the table's own setting. Since vpinball 23ea0be81
+/// (10.9.0 RC1) it reports the rotation applied to the output, where a setting
+/// of 0 reads 0 on a portrait display and 270 on a landscape one. The plugin
+/// API has no build number to tell the two apart, so 270 is left alone: it is
+/// either a wrong setting on an older VPX or a right one on a newer VPX.
+fn is_turned_away(rotation_deg: f32) -> bool {
+    let turn = rotation_deg.rem_euclid(360.0);
+    (45.0..225.0).contains(&turn)
 }
 
 impl SetupCheck {
@@ -1016,14 +1028,14 @@ impl SetupCheck {
             window_layout,
             // Rotation only means something once the layout is Window; one
             // line at a time keeps the note short.
-            rotation_zero: !window_layout || view.viewportRotation.rem_euclid(360.0) < 0.5,
+            rotation_ok: !window_layout || !is_turned_away(view.viewportRotation),
             lockbar_width: geo.lockbar_width_set,
             screen_inclination: geo.screen_inclination_set,
         }
     }
 
     fn is_ok(self) -> bool {
-        self.window_layout && self.rotation_zero && self.lockbar_width && self.screen_inclination
+        self.window_layout && self.rotation_ok && self.lockbar_width && self.screen_inclination
     }
 }
 
@@ -1034,7 +1046,7 @@ fn startup_note(device: &str, setup: SetupCheck) -> Option<std::ffi::CString> {
     if !setup.window_layout {
         text.push_str("\nSet this table's POV layout to 'Window' for true in-table parallax");
     }
-    if !setup.rotation_zero {
+    if !setup.rotation_ok {
         text.push_str("\nSet the 'Window' POV rotation to 0");
     }
     if !setup.lockbar_width {
@@ -1542,21 +1554,19 @@ mod tests {
 
     #[test]
     fn a_rotated_window_layout_is_reported() {
-        let view = VPXViewSetupDef {
-            viewportRotation: 90.0,
-            ..window_view(13.0)
+        let rotation_ok = |deg: f32| {
+            let view = VPXViewSetupDef {
+                viewportRotation: deg,
+                ..window_view(13.0)
+            };
+            SetupCheck::read(&view, &measured_cab()).rotation_ok
         };
-        let setup = SetupCheck::read(&view, &measured_cab());
-        assert!(!setup.rotation_zero);
-        assert!(
-            SetupCheck::read(
-                &VPXViewSetupDef {
-                    viewportRotation: 360.0,
-                    ..window_view(13.0)
-                },
-                &measured_cab()
-            )
-            .rotation_zero
-        );
+        assert!(!rotation_ok(90.0));
+        assert!(!rotation_ok(180.0));
+        assert!(rotation_ok(0.0));
+        assert!(rotation_ok(360.0));
+        // A setting of 0 on a landscape display, as VPX 10.9.0 RC1 reports it.
+        assert!(rotation_ok(270.0));
+        assert!(rotation_ok(-90.0));
     }
 }
