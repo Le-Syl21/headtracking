@@ -606,6 +606,7 @@ fn apply_pose_to_view() {
             .and_then(|s| s.pref_path.clone())
             .map(|p| crate::plugin::host_settings::read_cab_geometry(&p))
             .unwrap_or_default();
+        log_view_setup(&view);
         let setup = SetupCheck::read(&view, &geo);
         if let Some(note) = startup_note(label, setup) {
             notify(vpx, &note, STARTUP_NOTE_MS, !setup.is_ok());
@@ -967,6 +968,30 @@ fn wait_note(reason: WaitReason) -> Option<std::ffi::CString> {
         }
     };
     std::ffi::CString::new(text).ok()
+}
+
+/// The view the table starts from, in the log only. A window set too high
+/// (a wrong glass height, oversized outer walls) hides the back of the
+/// playfield in the Window layout, and nothing else in the log tells that
+/// apart from a tracking problem.
+fn log_view_setup(view: &VPXViewSetupDef) {
+    let cm = |vpu: f32| crate::camera::units::vpu_to_mm(vpu) / 10.0;
+    info!(
+        layout = ?ViewMode::from_i32(view.viewMode),
+        rotation_deg = view.viewportRotation,
+        window_top_cm = cm(view.windowTopZOfs),
+        window_bottom_cm = cm(view.windowBottomZOfs),
+        view_x_cm = cm(view.viewX),
+        view_y_cm = cm(view.viewY),
+        view_z_cm = cm(view.viewZ),
+        view_h_ofs = view.viewHOfs,
+        view_v_ofs = view.viewVOfs,
+        scale_x = view.sceneScaleX,
+        scale_y = view.sceneScaleY,
+        scale_z = view.sceneScaleZ,
+        screen_inclination_deg = view.screenInclination,
+        "table view setup"
+    );
 }
 
 /// The VPX settings head tracking depends on, as found when the camera
