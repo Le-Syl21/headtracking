@@ -595,8 +595,20 @@ fn apply_pose_to_view() {
             unsafe { disable(1) };
             game.prerender_off = true;
         }
-        if let Some(note) = startup_note(label, backend) {
-            notify(vpx, &note, STARTUP_NOTE_MS, false);
+        let mut view = VPXViewSetupDef::default();
+        if let Some(getter) = vpx.GetActiveViewSetup {
+            // SAFETY: getter follows the FFI contract; we own `view`.
+            unsafe { getter(&raw mut view) };
+        }
+        let geo = STATE
+            .lock()
+            .as_ref()
+            .and_then(|s| s.pref_path.clone())
+            .map(|p| crate::plugin::host_settings::read_cab_geometry(&p))
+            .unwrap_or_default();
+        let setup = SetupCheck::read(&view, &geo);
+        if let Some(note) = startup_note(label, setup) {
+            notify(vpx, &note, STARTUP_NOTE_MS, !setup.is_ok());
         }
     }
 
@@ -730,16 +742,8 @@ fn apply_pose_to_view() {
             view_mode = view.viewMode,
             "tracker baseline captured"
         );
-        if ViewMode::from_i32(view.viewMode) != ViewMode::Window {
-            // Camera/Legacy translate the whole render — the table slides on
-            // the screen. True in-table parallax needs the Window layout.
-            notify(
-                vpx,
-                c"Head tracking: set this table's POV layout to 'Window' for true in-table parallax",
-                8000,
-                true,
-            );
-        }
+        // A layout other than Window was already reported by the startup
+        // note, which checks the whole setup once the camera answers.
         return;
     };
 
@@ -965,13 +969,55 @@ fn wait_note(reason: WaitReason) -> Option<std::ffi::CString> {
     std::ffi::CString::new(text).ok()
 }
 
-fn startup_note(device: &str, _backend: &str) -> Option<std::ffi::CString> {
-    let text = format!(
-        "Head tracking: {device} active\
-         \nCheck your VPX setup: lockbar width + screen inclination \
-         (Cabinet settings), POV layout 'Window' with rotation 0, \
-         cabinet autofit enabled",
-    );
+/// The VPX settings head tracking depends on, as found when the camera
+/// answered. Each `false` is one thing for the player to fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SetupCheck {
+    /// The table plays in the Window POV layout (the only one with true
+    /// in-table parallax: Camera/Legacy slide the whole render instead).
+    window_layout: bool,
+    /// The Window layout's rotation is 0.
+    rotation_zero: bool,
+    /// `LockbarWidth` was measured, not left at VPX's default.
+    lockbar_width: bool,
+    /// `ScreenInclination` was entered.
+    screen_inclination: bool,
+}
+
+impl SetupCheck {
+    fn read(view: &VPXViewSetupDef, geo: &crate::plugin::host_settings::CabGeometry) -> Self {
+        let window_layout = ViewMode::from_i32(view.viewMode) == ViewMode::Window;
+        Self {
+            window_layout,
+            // Rotation only means something once the layout is Window; one
+            // line at a time keeps the note short.
+            rotation_zero: !window_layout || view.viewportRotation.rem_euclid(360.0) < 0.5,
+            lockbar_width: geo.lockbar_width_set,
+            screen_inclination: geo.screen_inclination_set,
+        }
+    }
+
+    fn is_ok(self) -> bool {
+        self.window_layout && self.rotation_zero && self.lockbar_width && self.screen_inclination
+    }
+}
+
+/// The note shown once the camera answers: just the camera when the setup is
+/// right, plus one line per setting still to fix otherwise.
+fn startup_note(device: &str, setup: SetupCheck) -> Option<std::ffi::CString> {
+    let mut text = format!("Head tracking: {device} active");
+    if !setup.window_layout {
+        text.push_str("\nSet this table's POV layout to 'Window' for true in-table parallax");
+    }
+    if !setup.rotation_zero {
+        text.push_str("\nSet the 'Window' POV rotation to 0");
+    }
+    if !setup.lockbar_width {
+        text.push_str("\nEnter your lockbar width (Cabinet settings)");
+    }
+    if !setup.screen_inclination {
+        text.push_str("\nEnter your screen inclination (Cabinet settings)");
+    }
     std::ffi::CString::new(text).ok()
 }
 
@@ -1329,10 +1375,11 @@ fn own_library_path() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        TrackingFault, VPXViewSetupDef, WaitReason, fault_note, host_native_path, in_player_box,
-        player_to_view, wait_note,
+        SetupCheck, TrackingFault, VPXViewSetupDef, WaitReason, fault_note, host_native_path,
+        in_player_box, player_to_view, startup_note, wait_note,
     };
     use crate::camera::units::{mm_to_vpu, vpu_to_mm};
+    use crate::plugin::host_settings::CabGeometry;
 
     fn window_view(incline_deg: f32) -> VPXViewSetupDef {
         VPXViewSetupDef {
@@ -1428,5 +1475,63 @@ mod tests {
                 "{reason:?}: {text}"
             );
         }
+    }
+
+    fn measured_cab() -> CabGeometry {
+        CabGeometry {
+            lockbar_width_set: true,
+            screen_inclination_set: true,
+            ..CabGeometry::default()
+        }
+    }
+
+    #[test]
+    fn a_ready_setup_only_names_the_camera() {
+        let setup = SetupCheck::read(&window_view(13.0), &measured_cab());
+        assert!(setup.is_ok());
+        let note = startup_note("Kinect v2", setup).unwrap();
+        assert_eq!(note.to_str().unwrap(), "Head tracking: Kinect v2 active");
+    }
+
+    #[test]
+    fn the_note_lists_only_what_is_missing() {
+        let view = VPXViewSetupDef {
+            viewMode: 1,
+            viewportRotation: 270.0,
+            ..window_view(13.0)
+        };
+        let geo = CabGeometry {
+            lockbar_width_set: true,
+            ..CabGeometry::default()
+        };
+        let setup = SetupCheck::read(&view, &geo);
+        assert!(!setup.is_ok());
+        let note = startup_note("Kinect v2", setup).unwrap();
+        let note = note.to_str().unwrap();
+        assert!(note.contains("'Window'"));
+        // Rotation is not asked about until the layout is Window.
+        assert!(!note.contains("rotation"));
+        assert!(!note.contains("lockbar"));
+        assert!(note.contains("screen inclination"));
+    }
+
+    #[test]
+    fn a_rotated_window_layout_is_reported() {
+        let view = VPXViewSetupDef {
+            viewportRotation: 90.0,
+            ..window_view(13.0)
+        };
+        let setup = SetupCheck::read(&view, &measured_cab());
+        assert!(!setup.rotation_zero);
+        assert!(
+            SetupCheck::read(
+                &VPXViewSetupDef {
+                    viewportRotation: 360.0,
+                    ..window_view(13.0)
+                },
+                &measured_cab()
+            )
+            .rotation_zero
+        );
     }
 }

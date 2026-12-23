@@ -88,7 +88,7 @@ VPX scans `plugins/<id>/plugin.cfg` to discover plugins.
    DeviceIndex     = 0     ; which webcam — the in-game dropdown shows real device names
    AbsolutePlacement = 1   ; place the view from your real head position (see below); 0 = relative
    Notifications   = 0     ; on-screen messages: 0=All, 1=Errors only, 2=Off (finished cabinet)
-   Gain            = 1.0   ; multiplier on the head-motion delta (0.5 is a good cab start)
+   Gain            = 1.0   ; multiplier on the head-motion delta
    GainX           = 1.0   ; per-axis trims multiplying Gain (0.0–3.0): left/right
    GainY           = 1.0   ; up/down
    GainZ           = 1.0   ; near/far (a shallow playfield often wants less)
@@ -117,8 +117,9 @@ VPX scans `plugins/<id>/plugin.cfg` to discover plugins.
    * **F12 → Cabinet Settings**: measure and enter your **lockbar width**
      and your **screen inclination** — auto-calibration and the eye
      mapping are anchored on those two values.
-   * Table POV: pick the **Window** view layout with **rotation 0** and
-     enable the **cabinet autofit** mode. Window is the mode designed for
+   * Table POV: pick the **Window** view layout with **rotation 0**
+     (cabinet autofit, Fit Table or Fit Screen, is a matter of taste and
+     optional). Window is the mode designed for
      head tracking: the screen becomes a fixed window into the cabinet
      and the fish-tank effect happens inside the table.
    * **Absolute placement** (default): a few seconds into the game the
@@ -519,7 +520,7 @@ dossier — VPX scanne `plugins/<id>/plugin.cfg` pour découvrir les plugins.
    DeviceIndex     = 0     ; quelle webcam — la dropdown in-game affiche les vrais noms
    AbsolutePlacement = 1   ; place la vue d'après la vraie position de la tête (voir plus bas) ; 0 = relatif
    Notifications   = 0     ; messages à l'écran : 0=Tous, 1=Erreurs seulement, 2=Aucun (borne finie)
-   Gain            = 1.0   ; multiplicateur sur le delta tête (0.5 = bon départ sur cab)
+   Gain            = 1.0   ; multiplicateur sur le delta tête
    GainX           = 1.0   ; correctifs par axe multipliant Gain (0.0–3.0) : gauche/droite
    GainY           = 1.0   ; haut/bas
    GainZ           = 1.0   ; près/loin (un plateau peu profond en demande souvent moins)
@@ -548,8 +549,9 @@ dossier — VPX scanne `plugins/<id>/plugin.cfg` pour découvrir les plugins.
    * **F12 → Cabinet Settings** : mesurer et renseigner la **largeur de
      lockbar** et l'**inclinaison de l'écran** — l'auto-calibration et le
      mapping de l'œil sont ancrés sur ces deux valeurs.
-   * POV de table : choisir le layout **Window** avec **rotation 0** et
-     activer le mode **cabinet autofit**. Window est le mode conçu pour le
+   * POV de table : choisir le layout **Window** avec **rotation 0**
+     (le cabinet autofit, Fit Table ou Fit Screen, est facultatif, affaire
+     de goût). Window est le mode conçu pour le
      head tracking : l'écran devient une fenêtre fixe sur le cab et
      l'effet fish-tank se produit dans la table.
    * **Placement absolu** (par défaut) : quelques secondes après le début

@@ -122,8 +122,8 @@ def settings_table(lang):
                         "<em>Kinect v2</em>, <em>Kinect v1</em> or <em>Webcam</em>. Read when the game starts."),
             ("Camera", "Which webcam the Webcam backend uses; the list shows the real device names. A Kinect "
                        "backend always uses the first Kinect found. Read when the game starts."),
-            ("Gain (all axes)", "How much your head movement moves the view, on all three axes. Default 1.0; "
-                                "0.5 is a good start on a cabinet."),
+            ("Gain (all axes)", "How much your head movement moves the view, on all three axes. Default "
+                                "1.0, which matches your real head movement."),
             ("Gain trim, left/right · up/down · near/far",
              "Per-direction trims on top of the gain: lower one when that direction moves too much. Near/far "
              "is the one most often worth calming."),
@@ -146,7 +146,7 @@ def settings_table(lang):
             ("Camera", "La webcam utilisée par le backend Webcam ; la liste affiche les vrais noms des appareils. "
                        "Un backend Kinect prend toujours la première Kinect trouvée. Lu au lancement de la partie."),
             ("Gain (all axes)", "L'ampleur avec laquelle vos mouvements de tête déplacent la vue, sur les trois "
-                                "axes. 1.0 par défaut ; 0.5 est un bon point de départ sur un pincab."),
+                                "axes. 1.0 par défaut, ce qui suit votre mouvement de tête réel."),
             ("Gain trim, left/right · up/down · near/far",
              "Corrections par direction, en plus du gain : baissez-en une quand cette direction bouge trop. "
              "L'axe proche/loin est celui qu'il vaut le plus souvent la peine de calmer."),
@@ -743,8 +743,8 @@ plugin library <strong>and</strong> <code>plugin.cfg</code> into it. Both must b
 <ol class="steps">
 <li>In <kbd>F12</kbd> → <strong>Cabinet Settings</strong>, enter your real <strong>lockbar width</strong> and
 <strong>screen inclination</strong>. The automatic calibration and the head position are based on them.</li>
-<li>For the table's point of view, choose the <strong>Window</strong> view layout with <strong>rotation 0</strong>, and
-turn on <strong>cabinet autofit</strong>. Window is the layout designed for head tracking.</li>
+<li>For the table's point of view, choose the <strong>Window</strong> view layout with <strong>rotation 0</strong>. Cabinet
+autofit (Fit Table or Fit Screen) is optional, a matter of taste. Window is the layout designed for head tracking.</li>
 <li>Stand in your normal playing position while the table loads: the first stable head position becomes the neutral
 position. Later, hold the lockbar button for 2 seconds to recenter.</li>
 </ol>
@@ -856,8 +856,8 @@ cochez <strong>Enable</strong>. Quittez et rechargez la table : le suivi démarr
 et l'<strong>inclinaison de l'écran</strong>. La calibration automatique et la position de la tête reposent sur ces
 valeurs.</li>
 <li>Pour le point de vue de la table, choisissez la disposition <strong>Window</strong> avec une <strong>rotation de
-0</strong>, et activez le mode <strong>cabinet autofit</strong>. Window est la disposition conçue pour le suivi de
-tête.</li>
+0</strong>. Le cabinet autofit (Fit Table ou Fit Screen) est facultatif, affaire de goût. Window est la disposition
+conçue pour le suivi de tête.</li>
 <li>Tenez-vous à votre place de jeu habituelle pendant le chargement de la table : la première position de tête stable
 devient la position neutre. Ensuite, maintenez le bouton de la lockbar 2 secondes pour recentrer.</li>
 </ol>
