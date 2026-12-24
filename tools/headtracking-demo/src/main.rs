@@ -66,6 +66,7 @@ const WEBCAM_FX_PER_WIDTH: f32 = 0.9;
 
 const LOG_BUFFER_LINES: usize = 1_000;
 
+mod about;
 mod contribute;
 mod perf_table;
 mod usb_check;
@@ -2623,6 +2624,8 @@ struct App {
     color_exposure: ColorExposureMode,
     /// "Share a capture" window toggle + state.
     contribute_open: bool,
+    /// The About window, which offers the newer version.
+    about: about::About,
     /// The informed-consent checkbox (see the privacy notice). Gates the
     /// share button; in-memory for the session.
     consent_checked: bool,
@@ -5668,6 +5671,7 @@ impl App {
             selected_stream: StreamKind::Rgb,
             color_exposure: ColorExposureMode::default(),
             contribute_open: false,
+            about: about::About::new(),
             consent_checked: false,
             uploader: contribute::Uploader::spawn(default_rescue_dir()),
             drop_reach: ReachState::Unknown,
@@ -6396,6 +6400,9 @@ impl App {
             self.kinect_access_recheck_at = None;
         }
         self.poll(&egui_ctx);
+        if self.about.show(&egui_ctx) {
+            self.should_quit = true;
+        }
         if self.parallax_enabled {
             self.update_parallax_eye(&egui_ctx);
         }
@@ -6663,6 +6670,7 @@ impl App {
                     Stroke::new(2.0, Color32::from_rgb(0xe0, 0x3a, 0x3a)),
                     egui::StrokeKind::Outside,
                 );
+                self.about.button(ui);
                 if ui
                     .button("⏻ Quit")
                     .on_hover_text("Close the demo (fullscreen has no window buttons)")
