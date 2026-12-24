@@ -107,7 +107,7 @@ const CONTRIB_TERMS: &[(&str, &str)] = &[
     (
         "Withdrawal",
         "to have a capture removed, give its exact file name (shown after upload) on \
-         Discord #headtracking (https://discord.gg/cFcNrt9AY).",
+         Discord #headtracking (https://discord.gg/yE8zJytwGf).",
     ),
 ];
 

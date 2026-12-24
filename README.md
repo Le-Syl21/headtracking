@@ -12,7 +12,7 @@ alternative to BAM, that works from a plain **webcam** or a **Kinect v1 / v2**.
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20·%20Windows%20·%20macOS-informational)]()
 [![Status](https://img.shields.io/badge/status-early%20dev-yellow)]()
-[![Discord](https://img.shields.io/badge/Discord-support%20%26%20beta-5865F2?logo=discord&logoColor=white)](https://discord.gg/cFcNrt9AY)
+[![Discord](https://img.shields.io/badge/Discord-support%20%26%20beta-5865F2?logo=discord&logoColor=white)](https://discord.gg/yE8zJytwGf)
 [![Contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen)](#-contributors-wanted)
 
 **🌐 [Website](https://le-syl21.github.io/headtracking/) · 🇬🇧 [English](#-what-makes-it-different) · 🇫🇷 [Français](#-français)**
@@ -288,7 +288,7 @@ the FFI boundary is `#[repr(C)]` and `catch_unwind`-guarded. Details in
 
 Bug reports, help, and **beta testing** happen on Discord — come say hi:
 
-[![Discord — support & beta](https://img.shields.io/badge/Discord-support%20%26%20beta-5865F2?logo=discord&logoColor=white)](https://discord.gg/cFcNrt9AY)
+[![Discord — support & beta](https://img.shields.io/badge/Discord-support%20%26%20beta-5865F2?logo=discord&logoColor=white)](https://discord.gg/yE8zJytwGf)
 
 Part of the wider [Le-Syl21 Tools](https://discord.gg/T37DYHmt2j) community.
 
@@ -423,4 +423,4 @@ Nouveau ? [`CLAUDE.md`](CLAUDE.md) est la visite guidée complète de l'architec
 
 **Support & beta-test** sur Discord :
 
-[![Discord — support & beta](https://img.shields.io/badge/Discord-support%20%26%20beta-5865F2?logo=discord&logoColor=white)](https://discord.gg/cFcNrt9AY)
+[![Discord — support & beta](https://img.shields.io/badge/Discord-support%20%26%20beta-5865F2?logo=discord&logoColor=white)](https://discord.gg/yE8zJytwGf)

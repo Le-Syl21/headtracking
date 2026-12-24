@@ -34,7 +34,7 @@ const DROP_HOST: &str = "https://nextcloud.syl21.org";
 const UPLOAD_RETRIES: u32 = 3;
 
 /// Where a contributor can hand over captures the drop refused.
-pub const DISCORD_INVITE: &str = "https://discord.gg/cFcNrt9AY";
+pub const DISCORD_INVITE: &str = "https://discord.gg/yE8zJytwGf";
 
 /// Two timeouts, because "nothing is moving" and "this is slow" are different
 /// questions and one number cannot answer both.
