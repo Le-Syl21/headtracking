@@ -5469,7 +5469,7 @@ impl Metrics {
                 } else {
                     0.0
                 };
-                reports.then(|| (got as f32 / elapsed, drop_pct))
+                reports.then_some((got as f32 / elapsed, drop_pct))
             };
             let rgb = rate(self.sensor_rgb, self.sensor_rgb_base);
             let depth = rate(self.sensor_depth, self.sensor_depth_base);
