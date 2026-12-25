@@ -20,12 +20,7 @@ impl About {
         // The archive holds the plugin too, and on Windows the driver setup:
         // what is beside the demo is replaced with it.
         let mut app = App::new("Le-Syl21/headtracking", env!("CARGO_PKG_VERSION"))
-            .asset(format!(
-                "headtracking-{{version}}-{}-{}.{}",
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                if cfg!(windows) { "zip" } else { "tar.gz" }
-            ))
+            .asset(asset())
             .binary("headtracking-demo")
             .companion(plugin_file());
         for file in ["plugin.cfg", "setup", "README.md", "LICENSE"] {
@@ -167,6 +162,25 @@ impl About {
             }
         });
     }
+}
+
+/// The archive of the release for this system, as release.yml names it.
+///
+/// On macOS it holds an application since 0.0.55, and says so in its name: the
+/// updater of 0.0.54 looks for the old name and would not know what to do with
+/// a bundle. It finds nothing, and sends to the release page.
+fn asset() -> String {
+    format!(
+        "headtracking-{{version}}-{}{}-{}.{}",
+        if cfg!(target_os = "macos") {
+            "app-"
+        } else {
+            ""
+        },
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if cfg!(windows) { "zip" } else { "tar.gz" }
+    )
 }
 
 fn plugin_file() -> &'static str {

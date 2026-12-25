@@ -395,6 +395,12 @@ aarch64 build ships natively (no Rosetta).
 For webcam access, allow VPX in **System Settings → Privacy & Security →
 Camera** on first launch.
 
+The demo is an app, **Headtracking Demo**. Move it to your **Applications**
+folder before you open it: macOS runs a freshly downloaded app from a read-only
+copy, where the demo cannot update itself. It asks for the camera on first
+launch. Its log and screenshots go to the `headtracking-demo` folder in your home
+folder.
+
 ### Building from source
 
 See `CLAUDE.md` for the full picture. Short version:
@@ -838,6 +844,13 @@ de Rosetta).
 
 Pour la webcam, autoriser VPX à accéder à la caméra dans **System
 Settings → Privacy & Security → Camera** au premier lancement.
+
+La démo est une application, **Headtracking Demo**. La déplacer dans le dossier
+**Applications** avant de l'ouvrir : macOS lance une application fraîchement
+téléchargée depuis une copie en lecture seule, où la démo ne peut pas se mettre
+à jour. Elle demande l'accès à la caméra au premier lancement. Son journal et ses
+captures d'écran vont dans le dossier `headtracking-demo` de votre dossier de
+départ.
 
 ### Build depuis les sources
 

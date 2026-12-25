@@ -166,7 +166,7 @@ angle — it needs to see real cabinets. Yours.
 
 1. Download **`headtracking-demo`** from the
    [latest release](https://github.com/Le-Syl21/headtracking/releases) — a
-   single binary, nothing to install.
+   single binary, nothing to install (on a Mac, the app **Headtracking Demo**).
 2. Point your webcam or Kinect at the playfield, select it in the demo.
 3. Click **🎁 Contribute** and confirm.
 
@@ -317,7 +317,7 @@ vrais cabs. Le vôtre.
 
 1. Téléchargez **`headtracking-demo`** depuis la
    [dernière release](https://github.com/Le-Syl21/headtracking/releases) — un
-   binaire unique, rien à installer.
+   binaire unique, rien à installer (sur Mac, l'application **Headtracking Demo**).
 2. Pointez votre webcam ou Kinect vers le plateau, sélectionnez-la dans la démo.
 3. Cliquez **🎁 Contribute** et confirmez.
 

@@ -228,7 +228,12 @@ jobs:
           # macOS Apple Silicon: pinned to `macos-latest` so we track the
           # same OS version on both arches. `macos-latest` floats and
           # would diverge over time.
-          - suffix: macos-aarch64
+          #
+          # The archive says `app`: since 0.0.55 it holds "Headtracking
+          # Demo.app". The updater of 0.0.54 looks for the old name and
+          # expects a bare program: it finds no file and sends to the release
+          # page. PinReady looks for the end of the name, which is unchanged.
+          - suffix: app-macos-aarch64
             os: macos-latest
             target: aarch64-apple-darwin
             plugin_lib: libheadtracking.dylib
@@ -477,14 +482,13 @@ jobs:
             # and have everything wired up in one shot.
             cp -r tools/windows-release/setup "$stage/"
           fi
-          # macOS: ensure the executable + dylib have the +x bit set so
-          # double-clicking the binary in Finder works after extraction.
-          # `cargo build --release` already sets it, but `cp` preserves
-          # that and `tar` keeps the mode — explicit chmod here is a
-          # defensive belt for past CI hosts that stripped exec bits.
+          # macOS: the demo is an application, with its name, its icon and
+          # its own words when macOS asks for a permission.
           if [[ "${{ matrix.os }}" == macos-* ]]; then
-            chmod +x "$stage/${{ matrix.demo_bin }}"
-            chmod +x "$stage/${{ matrix.plugin_lib }}"
+            crate=$(cargo pkgid -p headtracking-demo)
+            tools/headtracking-demo/macos/bundle.sh \
+              "$stage/${{ matrix.demo_bin }}" "${crate##*[@#]}" "$stage"
+            rm "$stage/${{ matrix.demo_bin }}"
           fi
           echo "STAGE_DIR=$stage" >> "$GITHUB_ENV"
           echo "ARTIFACT_BASENAME=headtracking-${version}-${{ matrix.suffix }}" >> "$GITHUB_ENV"
@@ -521,6 +525,9 @@ jobs:
     runs-on: macos-latest
     environment: signing
     steps:
+      # For the entitlements of the demo.
+      - uses: actions/checkout@v7
+
       # Artifact names carry the tag version; the matrix does not exist here,
       # so the macOS suffix is resolved explicitly. (Just one: Apple Silicon.
       # If macOS Intel comes back to the matrix, add a second download/upload
@@ -531,7 +538,7 @@ jobs:
       - name: Resolve artifact names
         run: |
           version="${GITHUB_REF_NAME#v}"
-          echo "ART_ARM=headtracking-${version}-macos-aarch64" >> "$GITHUB_ENV"
+          echo "ART_ARM=headtracking-${version}-app-macos-aarch64" >> "$GITHUB_ENV"
 
       - name: Download the macOS artifact
         uses: actions/download-artifact@v8
@@ -577,21 +584,21 @@ jobs:
           echo "Found signing identity: $IDENTITY"
           echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
-      # Sign the dylib and the demo binary with the Developer ID Application
+      # Sign the dylib and the demo application with the Developer ID Application
       # identity. The hardened runtime is mandatory for notarisation (Apple
       # rejects submissions without it). `--timestamp` pins a trusted
       # timestamp, so the signature stays valid past the certificate's
       # expiry.
       #
-      # No entitlements file: the demo's camera and USB access go through
-      # standard public APIs that need no provisioning profile, and TCC will
-      # ask for camera permission once on first launch (and remember it).
+      # Entitlements: the camera, for the application only. Under the hardened
+      # runtime, an application without it is refused the camera without a
+      # question. (A bare program borrows the permissions of the Terminal.)
+      # USB needs none.
       #
-      # Notarisation: both binaries are ditto-zipped TOGETHER and submitted as
-      # a single request per architecture. Stapling is deliberately skipped —
-      # `xcrun stapler staple` only handles .app / .pkg / .dmg bundles, not
-      # bare Mach-O files. Without stapling, Gatekeeper asks Apple online on
-      # first launch (fine as long as the user has a network).
+      # Notarisation: both are ditto-zipped TOGETHER and submitted as a single
+      # request per architecture. The answer is stapled to the application, for
+      # a first launch without a network. `xcrun stapler staple` does not handle
+      # bare Mach-O files: for the dylib, Gatekeeper asks Apple online.
       - name: Sign & notarize the macOS binaries
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -655,21 +662,23 @@ jobs:
           for art in "$ART_ARM"; do
             echo "::group::$art"
             work="dl/headtracking-macos-aarch64"
+            app="$work/Headtracking Demo.app"
 
             # `upload-artifact` round-trips through a zip blob, which doesn't
             # preserve POSIX executable bits: files come back as 0644. Restore
             # them before signing, so what gets notarised is exactly what will
             # be launched.
-            chmod +x "$work/libheadtracking.dylib" "$work/headtracking-demo"
+            chmod +x "$work/libheadtracking.dylib" "$app/Contents/MacOS/headtracking-demo"
 
             codesign --force --options runtime --timestamp \
               --sign "$APPLE_SIGNING_IDENTITY" "$work/libheadtracking.dylib"
             codesign --force --options runtime --timestamp \
-              --sign "$APPLE_SIGNING_IDENTITY" "$work/headtracking-demo"
+              --entitlements tools/headtracking-demo/macos/demo.entitlements \
+              --sign "$APPLE_SIGNING_IDENTITY" "$app"
             # Quick sanity check — `codesign --verify` exits non-zero if
             # the signature is malformed or the cert chain is broken.
             codesign --verify --deep --strict --verbose=2 "$work/libheadtracking.dylib"
-            codesign --verify --deep --strict --verbose=2 "$work/headtracking-demo"
+            codesign --verify --deep --strict --verbose=2 "$app"
 
             # One submission per architecture: the zip holds both binaries
             # (plus the rest of the staged folder, which Apple ignores).
@@ -687,11 +696,12 @@ jobs:
               exit 1
             fi
             rm -f "$NOTARIZE_ZIP"
+            xcrun stapler staple "$app"
             echo "::endgroup::"
           done
 
       # Re-upload under the original name with the folder contents as-is
-      # (same files, same layout) — only the two Mach-O files changed.
+      # (same layout, now with the signatures).
       - name: Re-upload the signed macOS arm64 artifact
         uses: actions/upload-artifact@v7
         with:
@@ -858,8 +868,15 @@ jobs:
             # Windows is unaffected (`.exe` extension is what matters).
             case "$name" in
               *windows*) : ;;
+              *macos*)
+                chmod +x "release-staging/$name/libheadtracking.dylib" \
+                  "release-staging/$name/Headtracking Demo.app/Contents/MacOS/headtracking-demo"
+                # PinReady up to 0.34.2 starts `headtracking-demo` at the root.
+                ln -s "Headtracking Demo.app/Contents/MacOS/headtracking-demo" \
+                  "release-staging/$name/headtracking-demo"
+                ;;
               *)
-                for bin in headtracking-demo libheadtracking.so libheadtracking.dylib; do
+                for bin in headtracking-demo libheadtracking.so; do
                   [ -e "release-staging/$name/$bin" ] && chmod +x "release-staging/$name/$bin" || true
                 done
                 ;;

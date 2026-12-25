@@ -9,7 +9,7 @@
 //! Run with `cargo run --release -p headtracking-demo`.
 
 // Suppress the inherited Windows console for release builds — tracing
-// writes to `headtracking-demo.log` next to the binary AND to the
+// writes to `headtracking-demo.log` (see `files_dir`) AND to the
 // in-app log panel, so the console window adds nothing and only
 // confuses end users. Debug builds keep stderr → console for the dev
 // loop (`cargo run`).
@@ -1450,8 +1450,9 @@ Usage: headtracking-demo [--capture <backend> [--out <path>] [--wait <secs>]]
   --local-copy <dir>    Also keep a copy of the capture in <dir>. Without it
                         nothing is written to disk — the GUI asks for this
                         folder, a cron run has to name it.
-  --out <path>          Output PNG path. Default: next to the binary,
-                        named `<backend>_<UTC-timestamp>.png`.
+  --out <path>          Output PNG path. Default: next to the binary (macOS
+                        app: in ~/headtracking-demo), named
+                        `<backend>_<UTC-timestamp>.png`.
   --wait <secs>         Seconds to let the device warm up + head/lockbar
                         detectors lock on before the capture (default 3).
   --lockbar-mm <mm>     Real lockbar width in mm — the scale reference for the
@@ -6580,7 +6581,7 @@ impl App {
                 if ui.button("Rescan").clicked() {
                     self.refresh_available();
                 }
-                // Screenshot: writes the latest RGB frame next to the binary
+                // Screenshot: writes the latest RGB frame in `files_dir`
                 // as `<backend-slug>_<YYYYMMDD-HHMMSS>.png`. Disabled until a
                 // frame has been received.
                 let shot_ready = self
@@ -10296,8 +10297,39 @@ fn save_rgb_screenshot_at(
     Ok(())
 }
 
-/// Save a screenshot to the default location: next to the running
-/// executable, named `<slug>_<UTC-timestamp>.png`. Used by the
+/// Where the demo keeps its own files: log, install id, screenshots.
+///
+/// Beside the program, so that they are found without being looked for, except
+/// in a macOS application. A file added to the bundle breaks its signature and
+/// goes away with the next update; and the folder around the bundle is no
+/// better, being `/Applications`, or a read-only copy when macOS runs a fresh
+/// download. There it is `headtracking-demo` in the home folder, created when
+/// needed.
+fn files_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let Some(dir) = files_dir_of_bundle(&exe, std::env::var_os("HOME")) else {
+        return exe.parent().map(std::path::Path::to_path_buf);
+    };
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// The folder in `home` when `exe` is inside a `.app`, `None` otherwise.
+fn files_dir_of_bundle(
+    exe: &std::path::Path,
+    home: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let bundle = exe.parent()?.parent()?.parent()?;
+    let bundled =
+        exe.parent()?.ends_with("Contents/MacOS") && bundle.extension().is_some_and(|e| e == "app");
+    if !bundled {
+        return None;
+    }
+    Some(std::path::PathBuf::from(home?).join("headtracking-demo"))
+}
+
+/// Save a screenshot to the default location, [`files_dir`], named
+/// `<slug>_<UTC-timestamp>.png`. Used by the
 /// "Screenshot" toolbar button and the headless capture mode when
 /// the user didn't pass `--out`.
 fn save_rgb_screenshot(
@@ -10315,10 +10347,7 @@ fn save_rgb_screenshot(
         .map_err(|e| format!("clock before UNIX epoch: {e}"))?
         .as_secs();
     let stamp = format_utc_stamp(secs);
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let dir = files_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     let path = dir.join(format!("{slug}_{stamp}.png"));
     save_rgb_screenshot_at(&path, width, height, rgb888, pose, anchor, meta)?;
     Ok(path)
@@ -10355,10 +10384,9 @@ fn init_tracing(sink: Arc<Mutex<VecDeque<String>>>) {
             .with_writer(std::io::stderr)
     });
 
-    // File layer — `headtracking-demo.log` next to the binary (append).
-    // Same on every OS so triage instructions ("send me your log") are
-    // uniform. If the file can't be opened (e.g. read-only Program Files
-    // install), we skip it silently — the in-app panel still works.
+    // File layer — `headtracking-demo.log` in `files_dir` (append). If it can't be
+    // opened (e.g. read-only Program Files install), we skip it silently — the
+    // in-app panel still works.
     // The file keeps the target: it is what fills the diagnostics table's
     // `source` column, and it says at a glance whether a line came from us or
     // from libfreenect2 -- without hunting for a `[Component]` prefix.
@@ -10431,10 +10459,7 @@ fn host_identity() -> (String, String) {
 /// moment either does. This is eight random-ish hex characters, kept in a
 /// file, meaning nothing outside our own drop folder.
 fn install_id() -> String {
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(std::path::Path::to_path_buf))
-    else {
+    let Some(dir) = files_dir() else {
         return "?".to_owned();
     };
     let path = dir.join("headtracking-install-id");
@@ -10535,8 +10560,7 @@ fn log_tail_header(version: &str, keep_bytes: u64, truncated: bool) -> String {
 /// user's back.
 fn log_tail_for_contribution() -> Option<Vec<u8>> {
     const KEEP_BYTES: u64 = 256 * 1024;
-    let exe = std::env::current_exe().ok()?;
-    let path = exe.parent()?.join("headtracking-demo.log");
+    let path = files_dir()?.join("headtracking-demo.log");
     let text = std::fs::read_to_string(&path).ok()?;
     let cut = text.len().saturating_sub(KEEP_BYTES as usize);
     // Never cut mid-line: find the first newline at or after the cut.
@@ -10546,13 +10570,12 @@ fn log_tail_for_contribution() -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Open `headtracking-demo.log` next to the executable in append mode.
+/// Open `headtracking-demo.log` in [`files_dir`], in append mode.
 /// Returns `None` when the executable path can't be resolved or the file
 /// can't be opened (read-only install dir, missing permissions) — the
 /// caller drops the file layer in that case.
 fn open_log_file() -> Option<std::fs::File> {
-    let exe = std::env::current_exe().ok()?;
-    let path = exe.parent()?.join("headtracking-demo.log");
+    let path = files_dir()?.join("headtracking-demo.log");
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -10642,6 +10665,19 @@ impl Drop for LogWriter {
 mod tests {
     use super::*;
 
+    /// A log, an id or a screenshot written inside a macOS application breaks
+    /// its signature.
+    #[test]
+    fn nothing_is_written_inside_a_macos_application() {
+        let dir = |exe: &str| files_dir_of_bundle(exe.as_ref(), Some("/Users/me".into()));
+        assert_eq!(
+            dir("/Applications/Headtracking Demo.app/Contents/MacOS/headtracking-demo"),
+            Some("/Users/me/headtracking-demo".into())
+        );
+        assert_eq!(dir("/Users/me/Downloads/ht/headtracking-demo"), None);
+        assert_eq!(dir("/headtracking-demo"), None);
+    }
+
     /// The fonts the demo installs cover Latin text and the toolbar icons.
     ///
     /// egui 0.38 stopped bundling fonts unless asked; 0.0.42 to 0.0.47 shipped
@@ -10653,7 +10689,9 @@ mod tests {
         let ctx = egui::Context::default();
         install_extra_glyph_fonts(&ctx);
         // `set_fonts` takes effect at the next pass.
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // Nothing is painted here, and egui 0.38 wants to know it is on purpose.
+        output.textures_delta.clear();
         let missing: Vec<String> = ctx.fonts_mut(|fonts| {
             let mut missing = Vec::new();
             for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {

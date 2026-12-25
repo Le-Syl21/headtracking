@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "Pour trouver votre tête dans l'image et la suivre. Les images restent sur ce Mac, sauf si vous partagez une capture.";
+"NSLocalNetworkUsageDescription" = "Pour envoyer les captures que vous choisissez de partager, quand le serveur du projet est sur votre propre réseau.";
