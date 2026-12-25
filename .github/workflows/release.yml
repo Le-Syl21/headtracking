@@ -165,7 +165,8 @@ jobs:
   build:
     name: Build ${{ matrix.suffix }}
     needs: [check, fetch-models]
-    runs-on: ${{ matrix.os }}
+    # Our own Mac when the variable MAC_RUNNER names it, never for a pull request.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name != 'pull_request' && vars.MAC_RUNNER || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
