@@ -108,7 +108,8 @@ checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
 [[package]]
 name = "app-update"
 version = "0.1.0"
-source = "git+https://github.com/Le-Syl21/app-update#1c5aa485cb023023087f45e000768a635dd9a3a6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f8919c34c7d4434e4d5127d206835d98e03a410a705e6865cebb0841767ca01"
 dependencies = [
  "flate2",
  "semver",
@@ -1547,7 +1548,7 @@ dependencies = [
 
 [[package]]
 name = "headtracking"
-version = "0.0.53"
+version = "0.0.54"
 dependencies = [
  "anchor",
  "arc-swap",
@@ -1565,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "headtracking-demo"
-version = "0.0.53"
+version = "0.0.54"
 dependencies = [
  "anchor",
  "app-update",
