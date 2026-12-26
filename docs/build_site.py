@@ -805,6 +805,8 @@ first.</p>
 <h2 id="macos">macOS</h2>
 <p>A Kinect needs no extra driver on macOS. For a webcam, allow VPX in <strong>System Settings → Privacy &amp; Security →
 Camera</strong> the first time. The build runs natively on Apple silicon.</p>
+<p>Visual Pinball itself has to declare the camera to macOS, and the official builds up to 10.9 RC4 do not: with them, the
+plugin leaves the webcam alone and says so in the VPX log. A Kinect is not concerned.</p>
 
 <h2 id="source">Build from source</h2>
 <p>You need a recent stable Rust, <code>cmake</code> 3.20 or later and <code>libclang</code>. The native libraries
@@ -922,6 +924,8 @@ Security Advisory 3033929.</p>
 <p>Une Kinect ne demande aucun pilote supplémentaire sous macOS. Pour une webcam, autorisez VPX dans <strong>Réglages
 Système → Confidentialité et sécurité → Caméra</strong> la première fois. La version tourne nativement sur Apple
 silicon.</p>
+<p>Visual Pinball doit lui-même déclarer la caméra à macOS, et les versions officielles jusqu'à la 10.9 RC4 ne le font pas :
+avec elles, le plugin laisse la webcam de côté et le dit dans le journal de VPX. La Kinect n'est pas concernée.</p>
 
 <h2 id="source">Compiler depuis les sources</h2>
 <p>Il faut un Rust stable récent, <code>cmake</code> 3.20 ou plus récent et <code>libclang</code>. Les bibliothèques

@@ -394,6 +394,10 @@ aarch64 build ships natively (no Rosetta).
 
 For webcam access, allow VPX in **System Settings → Privacy & Security →
 Camera** on first launch.
+Visual Pinball itself has to declare the camera to macOS, or macOS would close
+it: the official builds up to 10.9 RC4 do not. The plugin then leaves the webcam
+alone and says so in the VPX log (`NSCameraUsageDescription`). A Kinect is not
+concerned.
 
 The demo is an app, **Headtracking Demo**. Move it to your **Applications**
 folder before you open it: macOS runs a freshly downloaded app from a read-only
@@ -842,8 +846,12 @@ spécifique : poser le `.dylib` dans le dossier plugins de VPX et brancher
 la Kinect. Sur Apple Silicon, la build aarch64 est livrée nativement (pas
 de Rosetta).
 
-Pour la webcam, autoriser VPX à accéder à la caméra dans **System
-Settings → Privacy & Security → Camera** au premier lancement.
+Pour la webcam, autoriser VPX à accéder à la caméra dans **Réglages Système →
+Confidentialité et sécurité → Caméra** au premier lancement. Visual
+Pinball doit lui-même déclarer la caméra à macOS, sinon macOS le fermerait : les
+versions officielles jusqu'à la 10.9 RC4 ne le font pas. Le plugin laisse alors
+la webcam de côté et le dit dans le journal de VPX (`NSCameraUsageDescription`).
+La Kinect n'est pas concernée.
 
 La démo est une application, **Headtracking Demo**. La déplacer dans le dossier
 **Applications** avant de l'ouvrir : macOS lance une application fraîchement
