@@ -893,8 +893,8 @@ jobs:
           # at the root, no inner `<name>/` directory.
           first=$(ls release-assets/ | head -n1)
           case "$first" in
-            *.zip)    unzip -l "release-assets/$first" | head -10 ;;
-            *.tar.gz) tar -tzf "release-assets/$first" | head -10 ;;
+            *.zip)    unzip -l "release-assets/$first" | sed -n 1,10p ;;
+            *.tar.gz) tar -tzf "release-assets/$first" | sed -n 1,10p ;;
           esac
 
       - name: Create release
