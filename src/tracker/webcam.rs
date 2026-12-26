@@ -2,11 +2,11 @@
 //!
 //! Unlike `tools/headtracking-demo` which links SDL3 statically through the
 //! `webcam` workspace crate, the plugin resolves SDL3 symbols at runtime
-//! against `libSDL3.so` already loaded by VPX. Two SDL3 state machines in
+//! against the SDL3 library already loaded by VPX. Two SDL3 state machines in
 //! the same process would race on the V4L2 device claim, the event bus,
 //! and the camera subsystem refcount — see `project_sdl3_strategy.md`.
 //!
-//! The dlopen of `libSDL3.so.0` returns the existing handle when VPX has
+//! Opening it (`SDL3_NAMES`) returns the existing handle when VPX has
 //! already loaded the library (which it always has by `OnGameStart`),
 //! and only loads a fresh copy in the unlikely case the plugin is the
 //! first SDL3 user. SDL3 internally refcounts subsystem inits, so calling
@@ -71,7 +71,76 @@ struct SDL_Surface {
     // are accessed only by SDL itself. We never touch them.
 }
 
-/// Function pointers resolved against `libSDL3.so`.
+/// The names VPX ships SDL3 under. Linux: the versioned soname first (what
+/// every modern distro and the VPX bundle ship), then the unversioned alias.
+/// macOS: `@rpath` is the one of the VPX application. Windows: VPX renames the
+/// 64-bit library.
+#[cfg(target_os = "macos")]
+const SDL3_NAMES: &[&str] = &["@rpath/libSDL3.0.dylib", "libSDL3.0.dylib"];
+#[cfg(windows)]
+const SDL3_NAMES: &[&str] = &["SDL364.dll", "SDL3.dll"];
+#[cfg(not(any(target_os = "macos", windows)))]
+const SDL3_NAMES: &[&str] = &["libSDL3.so.0", "libSDL3.so"];
+
+/// macOS kills the whole program, table and all, when it touches the camera
+/// without saying why in its Info.plist.
+#[cfg(target_os = "macos")]
+fn camera_declared() -> bool {
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFBundleGetMainBundle() -> *const c_void;
+        fn CFBundleGetValueForInfoDictionaryKey(
+            bundle: *const c_void,
+            key: *const c_void,
+        ) -> *const c_void;
+        fn CFStringCreateWithCString(
+            allocator: *const c_void,
+            text: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFRelease(object: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: the main bundle and the value belong to CoreFoundation ("Get"
+    // functions); the key is ours, checked and released once.
+    unsafe {
+        let bundle = CFBundleGetMainBundle();
+        let key =
+            CFStringCreateWithCString(std::ptr::null(), c"NSCameraUsageDescription".as_ptr(), UTF8);
+        if bundle.is_null() || key.is_null() {
+            return false;
+        }
+        let declared = !CFBundleGetValueForInfoDictionaryKey(bundle, key).is_null();
+        CFRelease(key);
+        declared
+    }
+}
+
+fn open_sdl3() -> Result<Library, Error> {
+    #[cfg(target_os = "macos")]
+    if !camera_declared() {
+        return Err(Error::Open(
+            "this build of Visual Pinball does not declare the camera \
+             (NSCameraUsageDescription), macOS would close it"
+                .to_owned(),
+        ));
+    }
+    let mut errors = Vec::new();
+    for name in SDL3_NAMES {
+        // If VPX already loaded SDL3, the dynamic loader returns the existing
+        // handle and bumps its refcount.
+        // SAFETY: the returned Library is dropped with dlclose, which
+        // decrements VPX's refcount but doesn't unload the library while VPX
+        // still holds it.
+        match unsafe { Library::new(*name) } {
+            Ok(lib) => return Ok(lib),
+            Err(e) => errors.push(format!("{name}: {e}")),
+        }
+    }
+    Err(Error::Open(errors.join("; ")))
+}
+
+/// Function pointers resolved against SDL3.
 struct Sdl3Api {
     // Lifecycle
     sdl_get_error: unsafe extern "C" fn() -> *const c_char,
@@ -107,17 +176,7 @@ unsafe fn load_sym<'a, T>(lib: &'a Library, name: &[u8]) -> Result<Symbol<'a, T>
 
 impl Sdl3Api {
     fn load() -> Result<Self, Error> {
-        // Try the versioned soname first (what every modern distro and the
-        // VPX bundle ships), then the unversioned alias as a fallback. Both
-        // paths use the standard linker search order: if VPX already
-        // dlopen'd SDL3, the dynamic loader returns the existing handle and
-        // bumps its refcount.
-        // SAFETY: Library::new dlopens the library; the returned Library
-        // is dropped with dlclose, which decrements VPX's refcount but
-        // doesn't unload the library while VPX still holds it.
-        let lib = unsafe { Library::new("libSDL3.so.0") }
-            .or_else(|_| unsafe { Library::new("libSDL3.so") })
-            .map_err(|e| Error::Open(format!("dlopen libSDL3.so[.0]: {e}")))?;
+        let lib = open_sdl3()?;
 
         // Dlsym every function we need up front so any version mismatch
         // surfaces at PluginLoad rather than mid-frame.
@@ -218,8 +277,8 @@ pub fn list_cameras() -> Vec<String> {
         return Vec::new();
     };
     let mut count: c_int = 0;
-    // SAFETY: same contract as `OpenedCamera::open` — pump then snapshot
-    // the camera list; the returned array is ours to free with SDL_free.
+    // SAFETY: plugin load runs on VPX's main thread, the one SDL_PumpEvents
+    // is for; the returned array is ours to free with SDL_free.
     let raw = unsafe {
         (api.sdl_pump_events)();
         (api.sdl_get_cameras)(&mut count)
@@ -273,16 +332,14 @@ unsafe impl Send for OpenedCamera {}
 
 impl OpenedCamera {
     fn open(api: &Sdl3Api, index: usize) -> Result<Self, Error> {
-        // SDL_GetCameras returns a snapshot of the camera list maintained
-        // by SDL3's event loop. Without a pump, hot-plugged devices stay
-        // invisible.
-        // SAFETY: pump and getter are valid SDL3 entry points; both
-        // tolerate being called on any thread once SDL_Init has succeeded.
+        // SDL_GetCameras returns a snapshot of the camera list SDL keeps up
+        // to date. No SDL_PumpEvents here: it belongs to the main thread,
+        // where VPX calls it all the time, and we are on the session's. On
+        // macOS a call from here ends the whole program.
+        // SAFETY: valid SDL3 entry point, safe on any thread once SDL_Init
+        // has succeeded.
         let mut count: c_int = 0;
-        let raw = unsafe {
-            (api.sdl_pump_events)();
-            (api.sdl_get_cameras)(&mut count)
-        };
+        let raw = unsafe { (api.sdl_get_cameras)(&mut count) };
         if raw.is_null() {
             return Err(Error::Enumerate(api.err_str()));
         }
@@ -521,7 +578,7 @@ impl HeadTracker for WebcamBackend {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
-    #[error("dlopen libSDL3 failed: {0}")]
+    #[error("cannot open SDL3: {0}")]
     Open(String),
     #[error("SDL3 symbol not found: {0}")]
     Symbol(String),
