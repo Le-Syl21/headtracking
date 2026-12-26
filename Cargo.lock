@@ -107,9 +107,9 @@ checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
 
 [[package]]
 name = "app-update"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f8919c34c7d4434e4d5127d206835d98e03a410a705e6865cebb0841767ca01"
+checksum = "aacc631039de1f39cf2eec7651564ae67b253d5af6b1aa52faa235a24b18a492"
 dependencies = [
  "flate2",
  "semver",
@@ -1548,7 +1548,7 @@ dependencies = [
 
 [[package]]
 name = "headtracking"
-version = "0.0.54"
+version = "0.0.55"
 dependencies = [
  "anchor",
  "arc-swap",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "headtracking-demo"
-version = "0.0.54"
+version = "0.0.55"
 dependencies = [
  "anchor",
  "app-update",
@@ -5382,7 +5382,7 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zopfli",
 ]

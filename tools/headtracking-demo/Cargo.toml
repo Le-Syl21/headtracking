@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 # Offers the latest release in the About window, for the demo and the plugin
 # beside it.
-app-update = "0.1"
+app-update = "0.1.1"
 freenect = { path = "../../crates/freenect" }
 freenect2 = { path = "../../crates/freenect2" }
 blazepose = { path = "../../crates/blazepose" }
