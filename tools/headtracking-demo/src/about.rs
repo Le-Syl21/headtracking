@@ -178,7 +178,10 @@ fn asset() -> String {
             ""
         },
         std::env::consts::OS,
-        std::env::consts::ARCH,
+        match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            arch => arch,
+        },
         if cfg!(windows) { "zip" } else { "tar.gz" }
     )
 }

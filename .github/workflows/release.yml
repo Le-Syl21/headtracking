@@ -181,7 +181,7 @@ jobs:
           # GitHub started offering free `ubuntu-24.04-arm` runners for
           # public repos late 2024 — native ARM Linux removes the whole
           # cross-compile / Docker container song-and-dance.
-          - suffix: linux-aarch64
+          - suffix: linux-arm64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             plugin_lib: libheadtracking.so
@@ -204,7 +204,7 @@ jobs:
           # Windows-ARM-compatible release. Audience is also nil today
           # — VPX itself ships no Windows ARM build.
           #
-          # - suffix: windows-aarch64
+          # - suffix: windows-arm64
           #   os: windows-11-arm
           #   target: aarch64-pc-windows-msvc
           #   plugin_lib: headtracking.dll
@@ -232,8 +232,8 @@ jobs:
           # The archive says `app`: since 0.0.55 it holds "Headtracking
           # Demo.app". The updater of 0.0.54 looks for the old name and
           # expects a bare program: it finds no file and sends to the release
-          # page. PinReady looks for the end of the name, which is unchanged.
-          - suffix: app-macos-aarch64
+          # page. PinReady looks for the end of the name only.
+          - suffix: app-macos-arm64
             os: macos-latest
             target: aarch64-apple-darwin
             plugin_lib: libheadtracking.dylib
@@ -538,13 +538,13 @@ jobs:
       - name: Resolve artifact names
         run: |
           version="${GITHUB_REF_NAME#v}"
-          echo "ART_ARM=headtracking-${version}-app-macos-aarch64" >> "$GITHUB_ENV"
+          echo "ART_ARM=headtracking-${version}-app-macos-arm64" >> "$GITHUB_ENV"
 
       - name: Download the macOS artifact
         uses: actions/download-artifact@v8
         with:
           name: ${{ env.ART_ARM }}
-          path: dl/headtracking-macos-aarch64
+          path: dl/headtracking-macos-arm64
 
       - name: Import Apple Developer ID certificate
         env:
@@ -661,7 +661,7 @@ jobs:
 
           for art in "$ART_ARM"; do
             echo "::group::$art"
-            work="dl/headtracking-macos-aarch64"
+            work="dl/headtracking-macos-arm64"
             app="$work/Headtracking Demo.app"
 
             # `upload-artifact` round-trips through a zip blob, which doesn't
@@ -706,7 +706,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ART_ARM }}
-          path: dl/headtracking-macos-aarch64/
+          path: dl/headtracking-macos-arm64/
           if-no-files-found: error
           overwrite: true
 
@@ -896,6 +896,16 @@ jobs:
             *.zip)    unzip -l "release-assets/$first" | sed -n 1,10p ;;
             *.tar.gz) tar -tzf "release-assets/$first" | sed -n 1,10p ;;
           esac
+
+      # Up to 0.0.56, the ARM builds were named aarch64. The demos already installed
+      # and PinReady up to 0.34.3 look for that name: the same files, under both names. Drop
+      # this step when those versions are gone.
+      - name: Keep the former names of the ARM builds
+        run: |
+          shopt -s nullglob
+          for f in release-assets/*-arm64.tar.gz; do
+            cp -v "$f" "${f%arm64*}aarch64${f##*arm64}"
+          done
 
       - name: Create release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
