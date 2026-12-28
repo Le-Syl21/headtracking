@@ -195,6 +195,10 @@ pub unsafe fn resolve_and_install(
     // pointer stays null.
     unsafe {
         broadcast(endpoint_id, id, (&raw mut api).cast());
+        // The host counts the ids, and reports one that is never released.
+        if let Some(release) = msg_api.ReleaseMsgID {
+            release(id);
+        }
     }
     if api.is_null() {
         return;
@@ -205,10 +209,6 @@ pub unsafe fn resolve_and_install(
         Ok(api) => install(api),
         Err(err) => tracing::warn!(%err, "VPX console bridge left disabled"),
     }
-    // We don't ReleaseMsgID for getLoggingApiId here: the upstream
-    // pattern (LPI_IMPLEMENT_CPP) does it, but the id is cheap and
-    // releasing it doesn't unsubscribe the host endpoint, so it's
-    // optional. Skip for code-size simplicity.
 }
 
 #[cfg(test)]

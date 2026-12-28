@@ -4,6 +4,7 @@ pub mod ffi;
 pub mod host_api;
 pub mod host_settings;
 pub mod logging;
+pub mod menu;
 pub mod messages;
 pub mod relocate;
 pub mod vpx_sys;

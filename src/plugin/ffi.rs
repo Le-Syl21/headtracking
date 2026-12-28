@@ -356,6 +356,7 @@ unsafe fn do_load(session_id: u32, host_ptr: *const MsgPluginAPI) -> Result<(), 
         info!(cameras = ?webcam_names, "webcams enumerated for the settings dropdown");
     }
     unsafe { config::register_settings(&*api_ptr, session_id, &webcam_names) };
+    super::menu::open(api, session_id);
 
     *STATE.lock() = Some(PluginState {
         msg_api: api_ptr,
@@ -382,6 +383,7 @@ unsafe fn do_unload() {
     // SAFETY: stored pointer was non-null at load time and the host keeps it
     // alive at least until the unload returns.
     let api = unsafe { &*state.msg_api };
+    super::menu::close(api, state.endpoint_id);
     let unsubscribe = api.UnsubscribeMsg;
     let release = api.ReleaseMsgID;
 
