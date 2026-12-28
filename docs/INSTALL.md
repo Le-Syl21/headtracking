@@ -28,7 +28,8 @@ supported too. Building a **minicab**? See the dedicated
 > once*: colour **1920×1080 @ 30 fps** (JPEG on the wire), infrared
 > **512×424 @ 30 fps** and depth **512×424 @ 30 fps** — those last two as
 > **raw uncompressed** phase data — plus the 4-microphone audio array.
-> That's close to saturating a USB 3.0 link on its own. So before blaming
+> Its infrared and depth stream alone reserves about 2.2 Gbit/s, more than
+> half of what a USB 3.0 link can carry. So before blaming
 > the camera or the adapter: make sure it's on a **dedicated USB 3.0 root
 > port** on the motherboard — no hub, no front-panel port, no cheap
 > extension cable.
@@ -71,7 +72,7 @@ VPX scans `plugins/<id>/plugin.cfg` to discover plugins.
 
 ### Enable & configure inside VPX
 
-1. Launch VPX (10.8.1+) once after copying the files — the plugin manager
+1. Launch VPX (10.9) once after copying the files — the plugin manager
    discovers the new `plugin.cfg` automatically.
 2. Load any table and press **F12** (Toggle In-Game UI) → **Plugin
    Settings** → **Head Tracking**, then tick **Enable**. Quit and reload
@@ -468,8 +469,9 @@ aussi pleinement supportées. Vous montez un **minicab** ? Voir les
 > même temps* : couleur **1920×1080 @ 30 fps** (JPEG sur le câble),
 > infrarouge **512×424 @ 30 fps** et profondeur **512×424 @ 30 fps** —
 > ces deux-là en **données de phase brutes non compressées** — plus le
-> réseau de 4 micros. À elle seule, elle frôle la saturation d'un lien
-> USB 3.0. Donc avant d'accuser la caméra ou l'adaptateur : vérifiez
+> réseau de 4 micros. Son seul flux infrarouge et
+> profondeur réserve environ 2,2 Gbit/s, plus de la moitié de ce que peut
+> transporter un lien USB 3.0. Donc avant d'accuser la caméra ou l'adaptateur : vérifiez
 > qu'elle est sur un **port USB 3.0 racine dédié** de la carte mère —
 > pas de hub, pas de port de façade, pas de rallonge douteuse.
 
@@ -512,7 +514,7 @@ dossier — VPX scanne `plugins/<id>/plugin.cfg` pour découvrir les plugins.
 
 ### Activation et configuration dans VPX
 
-1. Lancer VPX (10.8.1+) une fois après avoir copié les fichiers — le plugin
+1. Lancer VPX (10.9) une fois après avoir copié les fichiers — le plugin
    manager découvre le nouveau `plugin.cfg` automatiquement.
 2. Charger une table et presser **F12** (Toggle In-Game UI) → **Plugin
    Settings** → **Head Tracking**, puis cocher **Enable**. Quitter et

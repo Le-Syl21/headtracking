@@ -51,7 +51,7 @@ is. That's the whole bet of this project:
 - **Zero install for the end user.** One plugin binary. No Microsoft SDK, no
   Python, no drivers to hunt down — `libfreenect`/`libfreenect2` and the ONNX
   runtime are all statically linked.
-- **100 % Rust**, cross-platform (Linux · Windows · macOS), GPL-3.0.
+- **Written in Rust** (the Kinect and neural-network libraries it embeds are C and C++), cross-platform (Linux · Windows · macOS), GPL-3.0.
 
 ## 🧠 How it works
 
@@ -109,7 +109,8 @@ and it's absurdly cheap since Microsoft discontinued it:
 > once*: colour **1920×1080 @ 30 fps** (JPEG on the wire), infrared
 > **512×424 @ 30 fps** and depth **512×424 @ 30 fps** — those last two as
 > **raw uncompressed** phase data — plus the 4-microphone audio array.
-> That's close to saturating a USB 3.0 link on its own. So before blaming
+> Its infrared and depth stream alone reserves about 2.2 Gbit/s, more than
+> half of what a USB 3.0 link can carry. So before blaming
 > the camera or the adapter: make sure it's on a **dedicated USB 3.0 root
 > port** on the motherboard — no hub, no front-panel port, no cheap
 > extension cable.
@@ -150,11 +151,11 @@ macOS runs are exactly what we need testers for.
 | Webcam capture (SDL3) | ✅ |
 | BlazePose head tracking (ONNX, ~7 ms), on all three backends | ✅ proven on real captures |
 | Standalone demo + fish-tank parallax window | ✅ `headtracking-demo` |
-| Auto-calibration maths (focal + pose) | ✅ validated to ±0–3 % vs tape measure |
+| Auto-calibration maths (focal + pose) | ✅ within 3 % of a tape measure, on one cabinet |
 | `anchor` training pipeline (lines → ONNX) | ✅ validated end-to-end |
 | Trained, generalizing `anchor` model | 🚧 needs annotated photos |
 | Live POV inside VPX, end-to-end | ✅ field-validated on a real Linux pincab |
-| In-game settings (F12 → Plugin Settings), live tuning | ✅ |
+| In-game settings (F12 → Plugins), live tuning | ✅ |
 | Windows / macOS real-world runs | 🚧 needs testers |
 
 ## 📸 We need captures of YOUR pincab — 2 minutes, no coding
@@ -253,7 +254,7 @@ macOS), which survives a VPX update; delete any old copy in
 └── libheadtracking.dylib     # macOS
 ```
 
-Then in a table press **F12 → Plugin Settings → Head Tracking → Enable**.
+Then in a table press **F12 → Plugins → Head Tracking → Enable**.
 Every setting (gain, smoothing, camera…) is tunable live from that page —
 full walkthrough in [`docs/INSTALL.md`](docs/INSTALL.md).
 
@@ -294,7 +295,9 @@ Part of the wider [Le-Syl21 Tools](https://discord.gg/T37DYHmt2j) community.
 
 ## 📜 License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE). The two networks that find the
+cabinet (`crates/anchor/models/`) are trained with Ultralytics YOLO11: they are
+under the AGPL-3.0. BlazePose, by Google, is under the Apache-2.0.
 
 ---
 
@@ -380,8 +383,9 @@ webcam, c'est tout l'objet du projet.
 > même temps* : couleur **1920×1080 @ 30 fps** (JPEG sur le câble),
 > infrarouge **512×424 @ 30 fps** et profondeur **512×424 @ 30 fps** —
 > ces deux-là en **données de phase brutes non compressées** — plus le
-> réseau de 4 micros. À elle seule, elle frôle la saturation d'un lien
-> USB 3.0. Donc avant d'accuser la caméra ou l'adaptateur : vérifiez
+> réseau de 4 micros. Son seul flux infrarouge et
+> profondeur réserve environ 2,2 Gbit/s, plus de la moitié de ce que peut
+> transporter un lien USB 3.0. Donc avant d'accuser la caméra ou l'adaptateur : vérifiez
 > qu'elle est sur un **port USB 3.0 racine dédié** de la carte mère —
 > pas de hub, pas de port de façade, pas de rallonge douteuse.
 

@@ -27,7 +27,7 @@
 <meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
 <link rel="stylesheet" href="style.css">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "SoftwareApplication", "@id": "https://le-syl21.github.io/headtracking/#app", "name": "headtracking", "description": "Open-source head tracking plugin for Visual Pinball X, from a webcam or a Kinect v1/v2, self-calibrating from the cabinet's lockbar and side rails.", "applicationCategory": "GameApplication", "operatingSystem": "Linux, Windows, macOS", "softwareRequirements": "Visual Pinball X 10.8.1 or later", "url": "https://le-syl21.github.io/headtracking/", "downloadUrl": "https://github.com/Le-Syl21/headtracking/releases", "image": "https://le-syl21.github.io/headtracking/img/og.jpg", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "codeRepository": "https://github.com/Le-Syl21/headtracking", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}, "softwareVersion": "0.0.56"}, {"@type": "WebPage", "name": "Webcam or Kinect for pincab head tracking: cameras and mounting – headtracking", "description": "Which camera for Visual Pinball X head tracking: Kinect v2, Kinect v1 or webcam. Infrared tracking in the dark, minimum distances, USB 3.0, mounting on the backbox, minicab advice.", "url": "https://le-syl21.github.io/headtracking/hardware.html", "inLanguage": "en", "about": {"@id": "https://le-syl21.github.io/headtracking/#app"}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "SoftwareApplication", "@id": "https://le-syl21.github.io/headtracking/#app", "name": "headtracking", "description": "Open-source head tracking plugin for Visual Pinball X, from a webcam or a Kinect v1/v2, self-calibrating from the cabinet's lockbar and side rails.", "applicationCategory": "GameApplication", "operatingSystem": "Linux, Windows, macOS", "softwareRequirements": "Visual Pinball X 10.9", "url": "https://le-syl21.github.io/headtracking/", "downloadUrl": "https://github.com/Le-Syl21/headtracking/releases", "image": "https://le-syl21.github.io/headtracking/img/og.jpg", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "codeRepository": "https://github.com/Le-Syl21/headtracking", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}, "softwareVersion": "0.0.56"}, {"@type": "WebPage", "name": "Webcam or Kinect for pincab head tracking: cameras and mounting – headtracking", "description": "Which camera for Visual Pinball X head tracking: Kinect v2, Kinect v1 or webcam. Infrared tracking in the dark, minimum distances, USB 3.0, mounting on the backbox, minicab advice.", "url": "https://le-syl21.github.io/headtracking/hardware.html", "inLanguage": "en", "about": {"@id": "https://le-syl21.github.io/headtracking/#app"}}]}</script>
 </head>
 <body>
 <header class="site"><div class="wrap">
@@ -54,9 +54,8 @@ includes it: check before buying.</li>
 <li>Plug it into a <strong>dedicated USB 3.0 port</strong> on the back of the motherboard. It will not show up behind
 a shared hub.</li>
 </ul>
-<div class="note clear"><strong>The Kinect v2 uses a lot of USB bandwidth.</strong> It sends colour (1920×1080 at 30
-images per second), infrared and depth (512×424 at 30 images per second, uncompressed) and its four microphones, all
-at once. That is close to filling a USB 3.0 link on its own. Before blaming the camera or the adapter, make sure it is
+<div class="note clear"><strong>The Kinect v2 uses a lot of USB bandwidth.</strong> Its infrared and depth stream alone
+reserves about 2.2 Gbit/s, more than half of what a USB 3.0 link can carry. Before blaming the camera or the adapter, make sure it is
 on a dedicated USB 3.0 root port: no hub, no front-panel port, no cheap extension cable.</div>
 
 <h2>Kinect v1 (Xbox 360)</h2>

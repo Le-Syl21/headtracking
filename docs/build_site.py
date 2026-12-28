@@ -49,8 +49,8 @@ ASSETS = [
                              "fr": ("Linux", "PC à processeur Intel ou AMD 64 bits (x86_64)")}),
     ("linux-aarch64.tar.gz", {"en": ("Linux", "ARM 64-bit processor (aarch64)"),
                               "fr": ("Linux", "Processeur ARM 64 bits (aarch64)")}),
-    ("macos-aarch64.tar.gz", {"en": ("macOS", "Apple silicon Mac (M-series chip), macOS 11 or later"),
-                              "fr": ("macOS", "Mac à puce Apple silicon (série M), macOS 11 ou plus récent")}),
+    ("macos-aarch64.tar.gz", {"en": ("macOS", "Apple silicon Mac (M-series chip), macOS 14 or later"),
+                              "fr": ("macOS", "Mac à puce Apple silicon (série M), macOS 14 ou plus récent")}),
     ("windows-x86_64.zip", {"en": ("Windows", "64-bit Windows PC (x86_64)"),
                             "fr": ("Windows", "PC Windows 64 bits (x86_64)")}),
 ]
@@ -122,6 +122,10 @@ def settings_table(lang):
                         "<em>Kinect v2</em>, <em>Kinect v1</em> or <em>Webcam</em>. Read when the game starts."),
             ("Camera", "Which webcam the Webcam backend uses; the list shows the real device names. A Kinect "
                        "backend always uses the first Kinect found. Read when the game starts."),
+            ("Absolute placement", "On by default. Places the view from where your head really is, once the cabinet "
+                                   "is located from its lockbar and rails. The gain, invert and baseline offset "
+                                   "settings then do not apply. Off, the view follows your head relative to the "
+                                   "table's own point of view."),
             ("Gain (all axes)", "How much your head movement moves the view, on all three axes. Default "
                                 "1.0, which matches your real head movement."),
             ("Gain trim, left/right · up/down · near/far",
@@ -131,6 +135,7 @@ def settings_table(lang):
                           "<em>Custom</em>, which unlocks two extra sliders: responsiveness and motion catch-up."),
             ("Median Window", "Number of frames used to erase tracking spikes (1 = off, default 3). Each extra "
                               "frame adds about 17 ms of delay at 60 fps."),
+            ("On-screen messages", "<em>All</em>, <em>Errors only</em>, or <em>Off</em> for a finished cabinet."),
             ("Invert X / Y / Z", "Flip left/right, up/down or closer/farther, for mirrored or unusual camera "
                                  "mountings."),
             ("Webcam Focal (px)", "Webcam focal length in pixels; 0 = automatic. Only needed if the webcam depth "
@@ -145,6 +150,10 @@ def settings_table(lang):
                         "<em>Kinect v2</em>, <em>Kinect v1</em> ou <em>Webcam</em>. Lu au lancement de la partie."),
             ("Camera", "La webcam utilisée par le backend Webcam ; la liste affiche les vrais noms des appareils. "
                        "Un backend Kinect prend toujours la première Kinect trouvée. Lu au lancement de la partie."),
+            ("Absolute placement", "Actif par défaut. Place la vue là où se trouve vraiment votre tête, une fois le "
+                                   "meuble localisé par sa lockbar et ses rails. Les réglages de gain, d'inversion et "
+                                   "de Baseline Offset ne s'appliquent alors plus. Désactivé, la vue suit votre tête "
+                                   "par rapport au point de vue de la table."),
             ("Gain (all axes)", "L'ampleur avec laquelle vos mouvements de tête déplacent la vue, sur les trois "
                                 "axes. 1.0 par défaut, ce qui suit votre mouvement de tête réel."),
             ("Gain trim, left/right · up/down · near/far",
@@ -155,6 +164,8 @@ def settings_table(lang):
                           "supplémentaires : réactivité et rattrapage des mouvements rapides."),
             ("Median Window", "Nombre d'images servant à effacer les pics de suivi (1 = désactivé, 3 par défaut). "
                               "Chaque image en plus ajoute environ 17 ms de retard à 60 images par seconde."),
+            ("On-screen messages", "Messages à l'écran : <em>All</em> (tous), <em>Errors only</em> (les erreurs) ou "
+                                   "<em>Off</em> (aucun), pour un meuble terminé."),
             ("Invert X / Y / Z", "Inverse gauche/droite, haut/bas ou proche/loin, pour une caméra montée à "
                                  "l'envers ou de façon inhabituelle."),
             ("Webcam Focal (px)", "Focale de la webcam en pixels ; 0 = automatique. Utile seulement si la "
@@ -214,7 +225,10 @@ EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger"""
 
-PLUGIN_TREE = """&lt;VPX_install&gt;/plugins/headtracking/
+PLUGIN_TREE = """Windows  %AppData%\\VPinballX\\10.9\\plugins\\headtracking\\
+Linux    ~/.local/share/VPinballX/10.9/plugins/headtracking/
+macOS    ~/Library/Application Support/VPinballX/10.9/plugins/headtracking/
+
 ├── plugin.cfg
 ├── headtracking.dll          (Windows)
 ├── libheadtracking.so        (Linux)
@@ -242,15 +256,15 @@ def faq_items(lang):
             ("Can I keep BAM on the same Windows cabinet with a Kinect?",
              f'<p>No. To reach a Kinect, the driver setup shipped with headtracking replaces Microsoft\'s official '
              f"Kinect driver with a generic WinUSB one. That breaks everything built on the Microsoft Kinect SDK, "
-             f"BAM head tracking included, until you restore the original driver (Device Manager, the "
-             f"&ldquo;Xbox NUI&rdquo; devices: uninstall the driver and scan for hardware changes, or reinstall the "
-             f"Kinect SDK/runtime). There is no automatic way back. Webcam users are not affected.</p>"),
+             f"BAM head tracking included. To go back, run <code>setup\\uninstall-kinect.cmd</code>, shipped in the same "
+             f"archive: it removes our drivers, and says which Microsoft runtime to reinstall if there is none left. "
+             f"Webcam users are not affected.</p>"),
             ("Do I need a Kinect?",
              f'<p>No. A plain webcam works: the automatic calibration turns it into a 3D head tracker. A Kinect '
              f"measures the distance of your head directly and tracks in infrared, so it keeps working in a dark "
              f'game room where a webcam struggles. See <a href="{p("hardware")}">choosing a camera</a>.</p>'),
             ("Which Visual Pinball version do I need?",
-             f"<p>Visual Pinball X 10.8.1 or later: headtracking is a plugin for the plugin system of VPX 10.8.1. "
+             f"<p>Visual Pinball X 10.9 (its first test versions were called 10.8.1): that is the version that brought plugins. "
              f"It is a Visual Pinball X plugin only.</p>"),
             ("Do I have to calibrate anything?",
              f"<p>There is no calibration routine: no checkerboard, no &ldquo;look here and press a key&rdquo;. The "
@@ -265,9 +279,9 @@ def faq_items(lang):
              f'gain and the smoothing on the <a href="{p("download")}#settings">settings page</a> of the plugin.</p>'),
             ("How do I recenter the view?",
              f"<p>Hold the lockbar button for 2 seconds during a game: the plugin takes your current head position "
-             f"as the new neutral position and shows &ldquo;Head tracking recentered&rdquo;. At the start of each "
-             f"game, the first stable position is captured, so stand where you normally play when the table "
-             f"loads.</p>"),
+             f"as the new neutral position and shows &ldquo;Head tracking recentered&rdquo;. This is only used when the "
+             f"view follows your head relative to that position. With <em>Absolute placement</em>, once the cabinet is "
+             f"located, the view depends on where your head really is: there is nothing to recenter.</p>"),
             ("Nothing happens and no head tracking notification appears when the table starts.",
              f"<p>When the plugin runs, it shows a notification with the detected camera at game start, and the VPX "
              f"log gets <code>HeadTracking</code> lines. If a camera is missing, the plugin says so on screen. No "
@@ -276,8 +290,8 @@ def faq_items(lang):
              f'<a href="{p("download")}#linux">the per-system steps</a>.</p>'),
             ("My Kinect v2 is not detected.",
              f"<p>The Kinect v2 needs its power adapter (the Kinect Adapter) and a <strong>dedicated USB 3.0 port on "
-             f"the back of the motherboard</strong>. It streams colour, infrared and depth at the same time, which "
-             f"is close to what a USB 3.0 link can carry: no hub, no front-panel port, no cheap extension "
+             f"the back of the motherboard</strong>. Its infrared and depth stream reserves more "
+             f"than half of what a USB 3.0 link can carry: no hub, no front-panel port, no cheap extension "
              f"cable.</p>"),
             ("The plugin says the Kinect's infrared stream is already in use.",
              f"<p>Something else is holding the Kinect, for example the headtracking demo or a capture tool. Close it "
@@ -294,7 +308,8 @@ def faq_items(lang):
              f'<p>Yes, but the short distance between the player and the camera decides which camera to pick. See '
              f'<a href="{p("hardware")}#minicab">the minicab notes</a>.</p>'),
             ("Is it free?",
-             f'<p>Yes. headtracking is free software under the GNU GPL v3 or later. The source code is on '
+             f'<p>Yes. headtracking is free software under the GNU GPL v3 or later. The two networks that find the cabinet '
+             f'are under the AGPL v3, the licence of the tool that trains them. The source code is on '
              f'<a href="{REPO}">GitHub</a>.</p>'),
             ("Where do I get help?",
              f'<p>Bug reports, help and beta testing happen on <a href="{DISCORD}">Discord</a>. You can also open an '
@@ -316,18 +331,18 @@ def faq_items(lang):
         ("Puis-je garder BAM sur le même pincab Windows avec une Kinect ?",
          f"<p>Non. Pour accéder à la Kinect, l'installation de pilote fournie avec headtracking remplace le pilote "
          f"Kinect officiel de Microsoft par un pilote WinUSB générique. Cela casse tout ce qui repose sur le SDK "
-         f"Kinect de Microsoft, y compris le head tracking de BAM, jusqu'à ce que vous remettiez le pilote d'origine "
-         f"(Gestionnaire de périphériques, périphériques « Xbox NUI » : désinstaller le pilote puis rechercher les "
-         f"modifications matérielles, ou réinstaller le SDK/runtime Kinect). Il n'y a pas de retour arrière "
-         f"automatique. Les utilisateurs de webcam ne sont pas concernés.</p>"),
+         f"Kinect de Microsoft, y compris le head tracking de BAM. Pour revenir en arrière, lancez "
+         f"<code>setup\\uninstall-kinect.cmd</code>, fourni dans la même archive : il retire nos pilotes, et indique "
+         f"quel runtime de Microsoft réinstaller s'il n'en reste aucun. Les utilisateurs de webcam ne sont pas "
+         f"concernés.</p>"),
         ("Faut-il une Kinect ?",
          f"<p>Non. Une simple webcam fonctionne : la calibration automatique en fait un suivi de tête en 3D. Une "
          f"Kinect mesure directement la distance de votre tête et suit en infrarouge, elle continue donc de "
          f"fonctionner dans une salle de jeu sombre où une webcam peine. Voir "
          f'<a href="{p("hardware")}">choisir une caméra</a>.</p>'),
         ("Quelle version de Visual Pinball faut-il ?",
-         f"<p>Visual Pinball X 10.8.1 ou plus récent : headtracking est un plugin pour le système de plugins de "
-         f"VPX 10.8.1. Il ne fonctionne qu'avec Visual Pinball X.</p>"),
+         f"<p>Visual Pinball X 10.9 (ses premières versions de test s'appelaient 10.8.1) : c'est la version qui a apporté "
+         f"les plugins. Il ne fonctionne qu'avec Visual Pinball X.</p>"),
         ("Faut-il calibrer quelque chose ?",
          f"<p>Il n'y a pas de procédure de calibration : pas de damier, pas de « regardez ici et appuyez sur une "
          f"touche ». Le plugin trouve la position de la caméra grâce à la lockbar et aux rails latéraux visibles "
@@ -342,9 +357,9 @@ def faq_items(lang):
          f"plugin.</p>"),
         ("Comment recentrer la vue ?",
          f"<p>Maintenez le bouton de la lockbar enfoncé 2 secondes pendant une partie : le plugin prend la position "
-         f"actuelle de votre tête comme nouvelle position neutre et affiche « Head tracking recentered ». Au début "
-         f"de chaque partie, la première position stable est capturée : tenez-vous donc à votre place de jeu "
-         f"habituelle pendant le chargement de la table.</p>"),
+         f"actuelle de votre tête comme nouvelle position neutre et affiche « Head tracking recentered ». Cela ne sert "
+         f"que si la vue suit votre tête par rapport à cette position. Avec <em>Absolute placement</em>, une fois le "
+         f"meuble localisé, la vue dépend de l'endroit où est vraiment votre tête : il n'y a rien à recentrer.</p>"),
         ("Rien ne se passe et aucune notification de head tracking n'apparaît au lancement de la table.",
          f"<p>Quand le plugin tourne, il affiche au début de la partie une notification avec la caméra détectée, "
          f"et le journal de VPX reçoit des lignes <code>HeadTracking</code>. S'il ne trouve aucune caméra, le plugin "
@@ -354,8 +369,8 @@ def faq_items(lang):
          f'<a href="{p("download")}#linux">les étapes par système</a>.</p>'),
         ("Ma Kinect v2 n'est pas détectée.",
          f"<p>La Kinect v2 a besoin de son adaptateur secteur (le Kinect Adapter) et d'un <strong>port USB 3.0 dédié "
-         f"à l'arrière de la carte mère</strong>. Elle transmet en même temps la couleur, l'infrarouge et la "
-         f"profondeur, soit presque tout ce qu'un lien USB 3.0 peut faire passer : pas de hub, pas de port en "
+         f"à l'arrière de la carte mère</strong>. Son flux infrarouge et profondeur réserve plus de la "
+         f"moitié de ce qu'un lien USB 3.0 peut transporter : pas de hub, pas de port en "
          f"façade, pas de rallonge douteuse.</p>"),
         ("Le plugin indique que le flux infrarouge de la Kinect est déjà utilisé.",
          f"<p>Un autre programme occupe la Kinect, par exemple la démo headtracking ou un outil de capture. "
@@ -373,7 +388,8 @@ def faq_items(lang):
          f"<p>Oui, mais la faible distance entre le joueur et la caméra décide du choix de la caméra. Voir "
          f'<a href="{p("hardware")}#minicab">les notes sur les minicabs</a>.</p>'),
         ("Est-ce gratuit ?",
-         f"<p>Oui. headtracking est un logiciel libre sous licence GNU GPL v3 ou ultérieure. Le code source est sur "
+         f"<p>Oui. headtracking est un logiciel libre sous licence GNU GPL v3 ou ultérieure. Les deux réseaux qui trouvent "
+         f"le meuble sont sous AGPL v3, la licence de l'outil qui les entraîne. Le code source est sur "
          f'<a href="{REPO}">GitHub</a>.</p>'),
         ("Où trouver de l'aide ?",
          f'<p>Les signalements de bugs, l\'aide et les tests des bêtas se passent sur <a href="{DISCORD}">Discord</a>. '
@@ -562,8 +578,8 @@ every cabinet already has: the <strong>lockbar</strong> and the <strong>two side
 <li>A neural network called the <em>anchor</em> model finds the lockbar and the rails in the camera image. There is
 one model for colour images and one for infrared images.</li>
 <li>Together they form a rectangle of known shape. Seen in perspective, it gives the camera's focal length and its
-position relative to the table, using vanishing points and a plane homography. The maths have been checked to within
-0 to 3&nbsp;% of a tape measure.</li>
+position relative to the table, using vanishing points and a plane homography. On our own
+cabinet, the result was within 3&nbsp;% of a tape measure.</li>
 <li>The real size comes from your <strong>lockbar width</strong>, which you enter in VPX. Your
 <strong>screen inclination</strong> tells the plugin how the playfield is tilted. These are the only two values to
 enter; <a href="{p('download')}#setup">measure them, do not guess</a>.</li>
@@ -586,18 +602,21 @@ head. The flip side is that your bust (head and shoulders) must be in the pictur
 track on their infrared stream, lit by the sensor itself, so they keep working in a dark game room. The Kinect v2
 holds 30 images per second in infrared.</li>
 <li><strong>Webcam</strong>: the distance is worked out from the width of your shoulders, using the focal length
-recovered from the cabinet. That is what turns a single webcam into a 3D head tracker.</li>
+recovered from the cabinet. That is what turns a single webcam into a 3D head tracker. It assumes the shoulders of an
+adult (40 cm), so it places a child too far away.</li>
 </ul>
 <p>See <a href="{p('hardware')}">choosing a camera</a> for the practical differences.</p>
 
 <h2>Inside Visual Pinball X</h2>
 <ul>
-<li>headtracking is a plugin for the plugin system of <a href="{VPX}">Visual Pinball X</a> 10.8.1 and later. It is
-enabled and set up from the in-game menu, <kbd>F12</kbd> → Plugin Settings → Head Tracking.</li>
+<li>headtracking is a plugin for the plugin system of <a href="{VPX}">Visual Pinball X</a> 10.9. It is
+enabled and set up from the in-game menu, <kbd>F12</kbd> → Plugins → Head Tracking.</li>
 <li>The tracking runs on its own thread; VPX reads the latest head position each frame without waiting, and the
 plugin updates the view.</li>
-<li>The first stable head position of a game becomes the neutral position. Holding the <strong>lockbar button for 2
-seconds</strong> recenters on your current position.</li>
+<li>Once the cabinet is located, the view is placed from where your head really is, like a real window (the
+<em>Absolute placement</em> setting, on by default; it needs the Window layout).</li>
+<li>Otherwise the view follows your head relative to a neutral position: the first stable one of the game. Holding the
+<strong>lockbar button for 2 seconds</strong> takes your current position as the new neutral one.</li>
 <li>Smoothing presets (Stable, Normal, Reactive, or Custom) filter the tremor out of the movement, and every setting
 can be changed live while you play. See <a href="{p('download')}#settings">the settings</a>.</li>
 <li>Problems are shown on screen, not only in a log: for example when no camera is found, or when another program is
@@ -614,8 +633,20 @@ fix when a Kinect is plugged in but cannot be opened, and the <strong>🎁 Contr
 <h2>Everything in one plugin</h2>
 <p>The Kinect libraries (libfreenect and libfreenect2), libjpeg-turbo and the ONNX runtime that runs the neural
 networks are built into the plugin, and the models are embedded in the program. There is no Microsoft Kinect SDK and
-no Python to install. The whole project is written in Rust; <a href="{BLOB}CLAUDE.md">CLAUDE.md</a> describes the
-architecture for developers.</p>
+no Python to install. Our own code is in Rust; <a href="{BLOB}CLAUDE.md">CLAUDE.md</a> describes the architecture for
+developers.</p>
+
+<h2 id="models">The neural networks and their training</h2>
+<ul>
+<li><strong>The head</strong>: BlazePose, made and trained by Google (MediaPipe), under the Apache 2.0 licence. We use it
+as it is.</li>
+<li><strong>The cabinet</strong>: two YOLO11n-pose networks, one for infrared and one for colour. We train them
+ourselves, on pictures of real cabinets sent by players and annotated by hand. They come from Ultralytics' tools, so
+these two files are under the AGPL 3.0 licence, unlike the rest of the project.</li>
+<li>The last training, in December 2026, used 74 infrared and 86 colour pictures. On pictures kept aside, the cabinet was
+found every time (15 infrared, 17 colour), but only half to four fifths of the lines were within 2&nbsp;% of the picture's
+width of those drawn by hand. They come from a handful of cabinets: yours may not be recognized.</li>
+</ul>
 """)
         return ("Fonctionnement du suivi de tête pour VPX : calibration automatique par la lockbar – headtracking",
                 "Comment headtracking donne à Visual Pinball X un point de vue qui suit la tête : position de la "
@@ -645,8 +676,8 @@ latéraux</strong>.</p>
 <li>Un réseau de neurones, le modèle <em>anchor</em>, repère la lockbar et les rails dans l'image de la caméra. Il
 existe un modèle pour les images couleur et un autre pour les images infrarouges.</li>
 <li>Ensemble, ils forment un rectangle de forme connue. Vu en perspective, il donne la focale de la caméra et sa
-position par rapport à la table, grâce aux points de fuite et à une homographie plane. Les calculs ont été vérifiés à
-0 à 3&nbsp;% près d'un mètre ruban.</li>
+position par rapport à la table, grâce aux points de fuite et à une homographie plane. Sur notre
+propre meuble, le résultat était à moins de 3&nbsp;% du mètre ruban.</li>
 <li>La taille réelle vient de la <strong>largeur de la lockbar</strong>, que vous saisissez dans VPX.
 L'<strong>inclinaison de l'écran</strong> indique au plugin comment le plateau est penché. Ce sont les deux seules
 valeurs à saisir ; <a href="{p('download')}#setup">mesurez-les, ne les devinez pas</a>.</li>
@@ -670,18 +701,21 @@ l'image.</p>
 millimètres. Les deux suivent sur leur flux infrarouge, éclairé par le capteur lui-même, et continuent donc de
 fonctionner dans une salle de jeu sombre. La Kinect v2 tient 30 images par seconde en infrarouge.</li>
 <li><strong>Webcam</strong> : la distance est déduite de la largeur de vos épaules, grâce à la focale retrouvée à
-partir du meuble. C'est ce qui fait d'une simple webcam un suivi de tête en 3D.</li>
+partir du meuble. C'est ce qui fait d'une simple webcam un suivi de tête en 3D. Le calcul suppose des épaules d'adulte
+(40 cm) : il place donc un enfant trop loin.</li>
 </ul>
 <p>Voir <a href="{p('hardware')}">choisir une caméra</a> pour les différences en pratique.</p>
 
 <h2>Dans Visual Pinball X</h2>
 <ul>
-<li>headtracking est un plugin pour le système de plugins de <a href="{VPX}">Visual Pinball X</a> 10.8.1 et plus
-récent. Il s'active et se règle depuis le menu en jeu, <kbd>F12</kbd> → Plugin Settings → Head Tracking.</li>
+<li>headtracking est un plugin pour le système de plugins de <a href="{VPX}">Visual Pinball X</a> 10.9. Il s'active et se règle depuis le menu en jeu, <kbd>F12</kbd> → Plugins → Head Tracking.</li>
 <li>Le suivi tourne dans son propre fil d'exécution ; VPX lit la dernière position de la tête à chaque image sans
 attendre, et le plugin met la vue à jour.</li>
-<li>La première position de tête stable d'une partie devient la position neutre. Maintenir le <strong>bouton de la
-lockbar pendant 2 secondes</strong> recentre sur votre position actuelle.</li>
+<li>Une fois le meuble localisé, la vue est placée là où se trouve vraiment votre tête, comme une vraie fenêtre (réglage
+<em>Absolute placement</em>, actif par défaut ; il demande la disposition Window).</li>
+<li>Sinon, la vue suit votre tête par rapport à une position neutre : la première position stable de la partie. Maintenir
+le <strong>bouton de la lockbar pendant 2 secondes</strong> prend votre position actuelle comme nouvelle position
+neutre.</li>
 <li>Des préréglages de lissage (Stable, Normal, Reactive ou Custom) filtrent les tremblements, et chaque réglage se
 modifie en direct pendant la partie. Voir <a href="{p('download')}#settings">les réglages</a>.</li>
 <li>Les problèmes s'affichent à l'écran, pas seulement dans un journal : par exemple quand aucune caméra n'est trouvée,
@@ -698,14 +732,27 @@ bouton <strong>🎁 Contribute</strong> qui <a href="{p('contribute')}">partage 
 <h2>Tout dans un seul plugin</h2>
 <p>Les bibliothèques Kinect (libfreenect et libfreenect2), libjpeg-turbo et le moteur ONNX qui fait tourner les
 réseaux de neurones sont intégrés au plugin, et les modèles sont embarqués dans le programme. Il n'y a ni SDK Kinect de
-Microsoft ni Python à installer. Tout le projet est écrit en Rust ; <a href="{BLOB}CLAUDE.md">CLAUDE.md</a> décrit
+Microsoft ni Python à installer. Notre propre code est en Rust ; <a href="{BLOB}CLAUDE.md">CLAUDE.md</a> décrit
 l'architecture pour les développeurs.</p>
+
+<h2 id="models">Les réseaux de neurones et leur entraînement</h2>
+<ul>
+<li><strong>La tête</strong> : BlazePose, créé et entraîné par Google (MediaPipe), sous licence Apache 2.0. Nous
+l'utilisons tel quel.</li>
+<li><strong>Le meuble</strong> : deux réseaux YOLO11n-pose, un pour l'infrarouge et un pour la couleur. Nous les
+entraînons nous-mêmes, sur des images de vrais meubles envoyées par des joueurs et annotées à la main. Ils sont faits avec
+les outils d'Ultralytics : ces deux fichiers sont donc sous licence AGPL 3.0, contrairement au reste du projet.</li>
+<li>Le dernier entraînement, en décembre 2026, a utilisé 74 images infrarouges et 86 images couleur. Sur des images mises
+de côté, le meuble a été trouvé à chaque fois (15 en infrarouge, 17 en couleur), mais la moitié à quatre cinquièmes
+seulement des lignes étaient à moins de 2&nbsp;% de la largeur de l'image de celles tracées à la main. Ces images viennent
+d'une poignée de meubles : le vôtre peut ne pas être reconnu.</li>
+</ul>
 """)
 
     if page == "download":
         if en:
             return ("Download headtracking: VPX head tracking plugin for Linux, Windows and macOS",
-                    "Download and install headtracking, the free head tracking plugin for Visual Pinball X 10.8.1: "
+                    "Download and install headtracking, the free head tracking plugin for Visual Pinball X 10.9: "
                     "Linux, Windows and macOS archives, VPX plugin folder, F12 settings, Kinect drivers and udev rules.",
                     f"""
 <h1>Download and install headtracking</h1>
@@ -728,13 +775,14 @@ and <a href="{p('contribute')}">share a capture</a> of your cabinet.</li>
 </ul>
 
 <h2 id="install">Install the plugin in Visual Pinball X</h2>
-<p>You need <a href="{VPX}">Visual Pinball X</a> 10.8.1 or later.</p>
+<p>You need <a href="{VPX}">Visual Pinball X</a> 10.9.</p>
 <ol class="steps">
-<li>Create a <code>headtracking</code> folder in the <code>plugins</code> folder of your VPX installation, and copy the
-plugin library <strong>and</strong> <code>plugin.cfg</code> into it. Both must be in the same folder.
+<li>Create a <code>headtracking</code> folder in your <strong>own</strong> plugins folder, which a VPX update does not
+erase, and copy the plugin library <strong>and</strong> <code>plugin.cfg</code> into it. If you put them in the
+<code>plugins</code> folder of the VPX installation, the plugin moves itself.
 <pre><code>{PLUGIN_TREE}</code></pre></li>
 <li>Start VPX once: it finds the new plugin by itself.</li>
-<li>Load any table, press <kbd>F12</kbd> → <strong>Plugin Settings</strong> → <strong>Head Tracking</strong> and tick
+<li>Load any table, press <kbd>F12</kbd> → <strong>Plugins</strong> → <strong>Head Tracking</strong> and tick
 <strong>Enable</strong>. Quit and reload the table: tracking starts with the game.</li>
 </ol>
 
@@ -745,8 +793,8 @@ plugin library <strong>and</strong> <code>plugin.cfg</code> into it. Both must b
 <strong>screen inclination</strong>. The automatic calibration and the head position are based on them.</li>
 <li>For the table's point of view, choose the <strong>Window</strong> view layout with <strong>rotation 0</strong>. Cabinet
 autofit (Fit Table or Fit Screen) is optional, a matter of taste. Window is the layout designed for head tracking.</li>
-<li>Stand in your normal playing position while the table loads: the first stable head position becomes the neutral
-position. Later, hold the lockbar button for 2 seconds to recenter.</li>
+<li>Stand in your normal playing position while the table loads. If the plugin does not locate your cabinet, the first
+stable head position is the neutral one, and holding the lockbar button for 2 seconds recenters.</li>
 </ol>
 <div class="note"><p><strong>Measure those two values, do not guess them.</strong> The plugin trusts them
 completely.</p>
@@ -758,7 +806,7 @@ and it feels wrong with no obvious cause.</li>
 </ul></div>
 
 <h2 id="settings">Settings</h2>
-<p>Every setting is on the same <kbd>F12</kbd> → Plugin Settings → Head Tracking page and applies live while you play,
+<p>Every setting is on the same <kbd>F12</kbd> → Plugins → Head Tracking page and applies live while you play,
 except <strong>Backend</strong> and <strong>Camera</strong>, which are read when the game starts (reload the table after
 changing them).</p>
 {settings_table("en")}
@@ -782,8 +830,8 @@ used.</li>
 <div class="note danger"><p><strong>Windows + Kinect: read this before installing the driver.</strong> To reach a
 Kinect, the bundled driver setup <strong>replaces Microsoft's official Kinect driver</strong> with a generic WinUSB
 one. This breaks everything built on the Microsoft Kinect SDK, <strong>including a working BAM head-tracking
-setup</strong>, until you restore the original driver (Device Manager, the &ldquo;Xbox NUI&rdquo; devices: uninstall
-the driver and scan for hardware changes, or reinstall the Kinect SDK/runtime). Only run it if you accept that trade.
+setup</strong>. It also adds the certificate that signs these drivers to the trusted ones of the computer. To undo both,
+run <code>setup\\uninstall-kinect.cmd</code>. Only install it if you accept that trade.
 <strong>Webcam users are not affected</strong> and have nothing to install.</p></div>
 <p>Out of the box, Windows installs no usable driver for a Kinect v1 or v2: it shows up as an unknown device. To
 install one:</p>
@@ -806,7 +854,8 @@ first.</p>
 <p>A Kinect needs no extra driver on macOS. For a webcam, allow VPX in <strong>System Settings → Privacy &amp; Security →
 Camera</strong> the first time. The build runs natively on Apple silicon.</p>
 <p>Visual Pinball itself has to declare the camera to macOS, and the official builds up to 10.9 RC4 do not: with them, the
-plugin leaves the webcam alone and says so in the VPX log. A Kinect is not concerned.</p>
+plugin leaves the webcam alone and says so in the VPX log. It was added to VPX on 27 December 2026, for the next build. A
+Kinect is not concerned.</p>
 
 <h2 id="source">Build from source</h2>
 <p>You need a recent stable Rust, <code>cmake</code> 3.20 or later and <code>libclang</code>. The native libraries
@@ -817,7 +866,7 @@ cargo build --release</code></pre>
 <p>Full details, including every Windows and Linux troubleshooting step: <a href="{BLOB}docs/INSTALL.md">docs/INSTALL.md</a>.</p>
 """)
         return ("Télécharger headtracking : plugin de suivi de tête VPX pour Linux, Windows et macOS",
-                "Téléchargez et installez headtracking, le plugin libre de suivi de tête pour Visual Pinball X 10.8.1 : "
+                "Téléchargez et installez headtracking, le plugin libre de suivi de tête pour Visual Pinball X 10.9 : "
                 "archives Linux, Windows et macOS, dossier des plugins VPX, réglages F12, pilotes Kinect et règles udev.",
                 f"""
 <h1>Télécharger et installer headtracking</h1>
@@ -840,14 +889,14 @@ votre caméra sans VPX, et <a href="{p('contribute')}">partagez un relevé</a> d
 </ul>
 
 <h2 id="install">Installer le plugin dans Visual Pinball X</h2>
-<p>Il faut <a href="{VPX}">Visual Pinball X</a> 10.8.1 ou plus récent.</p>
+<p>Il faut <a href="{VPX}">Visual Pinball X</a> 10.9.</p>
 <ol class="steps">
-<li>Créez un dossier <code>headtracking</code> dans le dossier <code>plugins</code> de votre installation de VPX, et
-copiez-y la bibliothèque du plugin <strong>et</strong> <code>plugin.cfg</code>. Les deux doivent être dans le même
-dossier.
+<li>Créez un dossier <code>headtracking</code> dans <strong>votre</strong> dossier de plugins, qu'une mise à jour de VPX
+n'efface pas, et copiez-y la bibliothèque du plugin <strong>et</strong> <code>plugin.cfg</code>. Si vous les mettez dans
+le dossier <code>plugins</code> de l'installation de VPX, le plugin se déplace tout seul.
 <pre><code>{PLUGIN_TREE}</code></pre></li>
 <li>Lancez VPX une fois : il trouve tout seul le nouveau plugin.</li>
-<li>Chargez une table, appuyez sur <kbd>F12</kbd> → <strong>Plugin Settings</strong> → <strong>Head Tracking</strong> et
+<li>Chargez une table, appuyez sur <kbd>F12</kbd> → <strong>Plugins</strong> → <strong>Head Tracking</strong> et
 cochez <strong>Enable</strong>. Quittez et rechargez la table : le suivi démarre avec la partie.</li>
 </ol>
 
@@ -860,8 +909,9 @@ valeurs.</li>
 <li>Pour le point de vue de la table, choisissez la disposition <strong>Window</strong> avec une <strong>rotation de
 0</strong>. Le cabinet autofit (Fit Table ou Fit Screen) est facultatif, affaire de goût. Window est la disposition
 conçue pour le suivi de tête.</li>
-<li>Tenez-vous à votre place de jeu habituelle pendant le chargement de la table : la première position de tête stable
-devient la position neutre. Ensuite, maintenez le bouton de la lockbar 2 secondes pour recentrer.</li>
+<li>Tenez-vous à votre place de jeu habituelle pendant le chargement de la table. Si le plugin ne localise pas votre
+meuble, la première position de tête stable sert de position neutre, et maintenir le bouton de la lockbar 2 secondes
+recentre.</li>
 </ol>
 <div class="note"><p><strong>Mesurez ces deux valeurs, ne les devinez pas.</strong> Le plugin leur fait entièrement
 confiance.</p>
@@ -873,7 +923,7 @@ quand vous bougez, et « quelque chose cloche » sans cause évidente.</li>
 </ul></div>
 
 <h2 id="settings">Réglages</h2>
-<p>Tous les réglages se trouvent sur la même page <kbd>F12</kbd> → Plugin Settings → Head Tracking et s'appliquent en
+<p>Tous les réglages se trouvent sur la même page <kbd>F12</kbd> → Plugins → Head Tracking et s'appliquent en
 direct pendant la partie, sauf <strong>Backend</strong> et <strong>Camera</strong>, lus au lancement de la partie
 (rechargez la table après les avoir changés). Les noms ci-dessous sont ceux affichés, en anglais, dans VPX.</p>
 {settings_table("fr")}
@@ -899,9 +949,9 @@ Fedora et Arch sont utilisées.</li>
 <div class="note danger"><p><strong>Windows + Kinect : à lire avant d'installer le pilote.</strong> Pour accéder à la
 Kinect, l'installation de pilote fournie <strong>remplace le pilote Kinect officiel de Microsoft</strong> par un pilote
 WinUSB générique. Cela casse tout ce qui repose sur le SDK Kinect de Microsoft, <strong>y compris un head tracking BAM
-qui fonctionne</strong>, jusqu'à ce que vous remettiez le pilote d'origine (Gestionnaire de périphériques,
-périphériques « Xbox NUI » : désinstaller le pilote puis rechercher les modifications matérielles, ou réinstaller le
-SDK/runtime Kinect). Ne le lancez que si vous acceptez cet échange. <strong>Les utilisateurs de webcam ne sont pas
+qui fonctionne</strong>. Le certificat qui signe ces pilotes est aussi ajouté à ceux que l'ordinateur accepte. Pour
+annuler les deux, lancez <code>setup\\uninstall-kinect.cmd</code>. N'installez ce pilote que si vous acceptez cet
+échange. <strong>Les utilisateurs de webcam ne sont pas
 concernés</strong> et n'ont rien à installer.</p></div>
 <p>D'origine, Windows n'installe aucun pilote utilisable pour une Kinect v1 ou v2 : elle apparaît comme périphérique
 inconnu. Pour en installer un :</p>
@@ -925,7 +975,8 @@ Security Advisory 3033929.</p>
 Système → Confidentialité et sécurité → Caméra</strong> la première fois. La version tourne nativement sur Apple
 silicon.</p>
 <p>Visual Pinball doit lui-même déclarer la caméra à macOS, et les versions officielles jusqu'à la 10.9 RC4 ne le font pas :
-avec elles, le plugin laisse la webcam de côté et le dit dans le journal de VPX. La Kinect n'est pas concernée.</p>
+avec elles, le plugin laisse la webcam de côté et le dit dans le journal de VPX. C'est ajouté dans VPX depuis le
+27 décembre 2026, pour la version suivante. La Kinect n'est pas concernée.</p>
 
 <h2 id="source">Compiler depuis les sources</h2>
 <p>Il faut un Rust stable récent, <code>cmake</code> 3.20 ou plus récent et <code>libclang</code>. Les bibliothèques
@@ -961,9 +1012,8 @@ includes it: check before buying.</li>
 <li>Plug it into a <strong>dedicated USB 3.0 port</strong> on the back of the motherboard. It will not show up behind
 a shared hub.</li>
 </ul>
-<div class="note clear"><strong>The Kinect v2 uses a lot of USB bandwidth.</strong> It sends colour (1920×1080 at 30
-images per second), infrared and depth (512×424 at 30 images per second, uncompressed) and its four microphones, all
-at once. That is close to filling a USB 3.0 link on its own. Before blaming the camera or the adapter, make sure it is
+<div class="note clear"><strong>The Kinect v2 uses a lot of USB bandwidth.</strong> Its infrared and depth stream alone
+reserves about 2.2 Gbit/s, more than half of what a USB 3.0 link can carry. Before blaming the camera or the adapter, make sure it is
 on a dedicated USB 3.0 root port: no hub, no front-panel port, no cheap extension cable.</div>
 
 <h2>Kinect v1 (Xbox 360)</h2>
@@ -1030,9 +1080,8 @@ l'inclut pas : vérifiez avant d'acheter.</li>
 <li>Branchez-la sur un <strong>port USB 3.0 dédié</strong> à l'arrière de la carte mère. Elle n'apparaît pas derrière
 un hub partagé.</li>
 </ul>
-<div class="note clear"><strong>La Kinect v2 consomme beaucoup de bande passante USB.</strong> Elle envoie en même temps
-la couleur (1920×1080 à 30 images par seconde), l'infrarouge et la profondeur (512×424 à 30 images par seconde, non
-compressés) et ses quatre micros. À elle seule, elle remplit presque un lien USB 3.0. Avant d'accuser la caméra ou
+<div class="note clear"><strong>La Kinect v2 consomme beaucoup de bande passante USB.</strong> Son seul flux
+infrarouge et profondeur réserve environ 2,2 Gbit/s, plus de la moitié de ce que peut transporter un lien USB 3.0. Avant d'accuser la caméra ou
 l'adaptateur, vérifiez qu'elle est sur un port USB 3.0 racine dédié : pas de hub, pas de port en façade, pas de
 rallonge douteuse.</div>
 
@@ -1249,7 +1298,7 @@ def structured_data(page, lang, title, description):
                         "calibré automatiquement par la lockbar et les rails latéraux du meuble."),
         "applicationCategory": "GameApplication",
         "operatingSystem": "Linux, Windows, macOS",
-        "softwareRequirements": "Visual Pinball X 10.8.1 or later",
+        "softwareRequirements": "Visual Pinball X 10.9",
         "url": SITE,
         "downloadUrl": RELEASES,
         "image": SITE + "img/og.jpg",

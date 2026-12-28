@@ -27,7 +27,7 @@
 <meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
 <link rel="stylesheet" href="style.css">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "SoftwareApplication", "@id": "https://le-syl21.github.io/headtracking/#app", "name": "headtracking", "description": "Open-source head tracking plugin for Visual Pinball X, from a webcam or a Kinect v1/v2, self-calibrating from the cabinet's lockbar and side rails.", "applicationCategory": "GameApplication", "operatingSystem": "Linux, Windows, macOS", "softwareRequirements": "Visual Pinball X 10.8.1 or later", "url": "https://le-syl21.github.io/headtracking/", "downloadUrl": "https://github.com/Le-Syl21/headtracking/releases", "image": "https://le-syl21.github.io/headtracking/img/og.jpg", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "codeRepository": "https://github.com/Le-Syl21/headtracking", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}, "softwareVersion": "0.0.56"}, {"@type": "WebPage", "name": "How VPX head tracking works: auto-calibration from lockbar and rails – headtracking", "description": "How headtracking gives Visual Pinball X a head-tracked point of view: camera position from the lockbar and side rails, head found by a body model, distance from a Kinect or a webcam, live view in the VPX plugin.", "url": "https://le-syl21.github.io/headtracking/how-it-works.html", "inLanguage": "en", "about": {"@id": "https://le-syl21.github.io/headtracking/#app"}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "SoftwareApplication", "@id": "https://le-syl21.github.io/headtracking/#app", "name": "headtracking", "description": "Open-source head tracking plugin for Visual Pinball X, from a webcam or a Kinect v1/v2, self-calibrating from the cabinet's lockbar and side rails.", "applicationCategory": "GameApplication", "operatingSystem": "Linux, Windows, macOS", "softwareRequirements": "Visual Pinball X 10.9", "url": "https://le-syl21.github.io/headtracking/", "downloadUrl": "https://github.com/Le-Syl21/headtracking/releases", "image": "https://le-syl21.github.io/headtracking/img/og.jpg", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "codeRepository": "https://github.com/Le-Syl21/headtracking", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}, "softwareVersion": "0.0.56"}, {"@type": "WebPage", "name": "How VPX head tracking works: auto-calibration from lockbar and rails – headtracking", "description": "How headtracking gives Visual Pinball X a head-tracked point of view: camera position from the lockbar and side rails, head found by a body model, distance from a Kinect or a webcam, live view in the VPX plugin.", "url": "https://le-syl21.github.io/headtracking/how-it-works.html", "inLanguage": "en", "about": {"@id": "https://le-syl21.github.io/headtracking/#app"}}]}</script>
 </head>
 <body>
 <header class="site"><div class="wrap">
@@ -56,8 +56,8 @@ every cabinet already has: the <strong>lockbar</strong> and the <strong>two side
 <li>A neural network called the <em>anchor</em> model finds the lockbar and the rails in the camera image. There is
 one model for colour images and one for infrared images.</li>
 <li>Together they form a rectangle of known shape. Seen in perspective, it gives the camera's focal length and its
-position relative to the table, using vanishing points and a plane homography. The maths have been checked to within
-0 to 3&nbsp;% of a tape measure.</li>
+position relative to the table, using vanishing points and a plane homography. On our own
+cabinet, the result was within 3&nbsp;% of a tape measure.</li>
 <li>The real size comes from your <strong>lockbar width</strong>, which you enter in VPX. Your
 <strong>screen inclination</strong> tells the plugin how the playfield is tilted. These are the only two values to
 enter; <a href="download.html#setup">measure them, do not guess</a>.</li>
@@ -79,18 +79,21 @@ head. The flip side is that your bust (head and shoulders) must be in the pictur
 track on their infrared stream, lit by the sensor itself, so they keep working in a dark game room. The Kinect v2
 holds 30 images per second in infrared.</li>
 <li><strong>Webcam</strong>: the distance is worked out from the width of your shoulders, using the focal length
-recovered from the cabinet. That is what turns a single webcam into a 3D head tracker.</li>
+recovered from the cabinet. That is what turns a single webcam into a 3D head tracker. It assumes the shoulders of an
+adult (40 cm), so it places a child too far away.</li>
 </ul>
 <p>See <a href="hardware.html">choosing a camera</a> for the practical differences.</p>
 
 <h2>Inside Visual Pinball X</h2>
 <ul>
-<li>headtracking is a plugin for the plugin system of <a href="https://github.com/vpinball/vpinball">Visual Pinball X</a> 10.8.1 and later. It is
-enabled and set up from the in-game menu, <kbd>F12</kbd> → Plugin Settings → Head Tracking.</li>
+<li>headtracking is a plugin for the plugin system of <a href="https://github.com/vpinball/vpinball">Visual Pinball X</a> 10.9. It is
+enabled and set up from the in-game menu, <kbd>F12</kbd> → Plugins → Head Tracking.</li>
 <li>The tracking runs on its own thread; VPX reads the latest head position each frame without waiting, and the
 plugin updates the view.</li>
-<li>The first stable head position of a game becomes the neutral position. Holding the <strong>lockbar button for 2
-seconds</strong> recenters on your current position.</li>
+<li>Once the cabinet is located, the view is placed from where your head really is, like a real window (the
+<em>Absolute placement</em> setting, on by default; it needs the Window layout).</li>
+<li>Otherwise the view follows your head relative to a neutral position: the first stable one of the game. Holding the
+<strong>lockbar button for 2 seconds</strong> takes your current position as the new neutral one.</li>
 <li>Smoothing presets (Stable, Normal, Reactive, or Custom) filter the tremor out of the movement, and every setting
 can be changed live while you play. See <a href="download.html#settings">the settings</a>.</li>
 <li>Problems are shown on screen, not only in a log: for example when no camera is found, or when another program is
@@ -107,8 +110,20 @@ fix when a Kinect is plugged in but cannot be opened, and the <strong>🎁 Contr
 <h2>Everything in one plugin</h2>
 <p>The Kinect libraries (libfreenect and libfreenect2), libjpeg-turbo and the ONNX runtime that runs the neural
 networks are built into the plugin, and the models are embedded in the program. There is no Microsoft Kinect SDK and
-no Python to install. The whole project is written in Rust; <a href="https://github.com/Le-Syl21/headtracking/blob/main/CLAUDE.md">CLAUDE.md</a> describes the
-architecture for developers.</p>
+no Python to install. Our own code is in Rust; <a href="https://github.com/Le-Syl21/headtracking/blob/main/CLAUDE.md">CLAUDE.md</a> describes the architecture for
+developers.</p>
+
+<h2 id="models">The neural networks and their training</h2>
+<ul>
+<li><strong>The head</strong>: BlazePose, made and trained by Google (MediaPipe), under the Apache 2.0 licence. We use it
+as it is.</li>
+<li><strong>The cabinet</strong>: two YOLO11n-pose networks, one for infrared and one for colour. We train them
+ourselves, on pictures of real cabinets sent by players and annotated by hand. They come from Ultralytics' tools, so
+these two files are under the AGPL 3.0 licence, unlike the rest of the project.</li>
+<li>The last training, in December 2026, used 74 infrared and 86 colour pictures. On pictures kept aside, the cabinet was
+found every time (15 infrared, 17 colour), but only half to four fifths of the lines were within 2&nbsp;% of the picture's
+width of those drawn by hand. They come from a handful of cabinets: yours may not be recognized.</li>
+</ul>
 </div></main>
 <footer class="site"><div class="wrap">
 <a href="https://github.com/Le-Syl21/headtracking">Source code and issues on GitHub</a>

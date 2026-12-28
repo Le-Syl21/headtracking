@@ -27,7 +27,7 @@
 <meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/svg+xml" href="../img/favicon.svg">
 <link rel="stylesheet" href="../style.css">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "SoftwareApplication", "@id": "https://le-syl21.github.io/headtracking/#app", "name": "headtracking", "description": "Plugin libre de suivi de tête pour Visual Pinball X, avec une webcam ou une Kinect v1/v2, calibré automatiquement par la lockbar et les rails latéraux du meuble.", "applicationCategory": "GameApplication", "operatingSystem": "Linux, Windows, macOS", "softwareRequirements": "Visual Pinball X 10.8.1 or later", "url": "https://le-syl21.github.io/headtracking/", "downloadUrl": "https://github.com/Le-Syl21/headtracking/releases", "image": "https://le-syl21.github.io/headtracking/img/og.jpg", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "codeRepository": "https://github.com/Le-Syl21/headtracking", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}, "softwareVersion": "0.0.56"}, {"@type": "WebPage", "name": "Fonctionnement du suivi de tête pour VPX : calibration automatique par la lockbar – headtracking", "description": "Comment headtracking donne à Visual Pinball X un point de vue qui suit la tête : position de la caméra par la lockbar et les rails, tête trouvée par un modèle du corps, distance par Kinect ou webcam, vue en direct dans le plugin VPX.", "url": "https://le-syl21.github.io/headtracking/fr/how-it-works.html", "inLanguage": "fr", "about": {"@id": "https://le-syl21.github.io/headtracking/#app"}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "SoftwareApplication", "@id": "https://le-syl21.github.io/headtracking/#app", "name": "headtracking", "description": "Plugin libre de suivi de tête pour Visual Pinball X, avec une webcam ou une Kinect v1/v2, calibré automatiquement par la lockbar et les rails latéraux du meuble.", "applicationCategory": "GameApplication", "operatingSystem": "Linux, Windows, macOS", "softwareRequirements": "Visual Pinball X 10.9", "url": "https://le-syl21.github.io/headtracking/", "downloadUrl": "https://github.com/Le-Syl21/headtracking/releases", "image": "https://le-syl21.github.io/headtracking/img/og.jpg", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "codeRepository": "https://github.com/Le-Syl21/headtracking", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "EUR"}, "softwareVersion": "0.0.56"}, {"@type": "WebPage", "name": "Fonctionnement du suivi de tête pour VPX : calibration automatique par la lockbar – headtracking", "description": "Comment headtracking donne à Visual Pinball X un point de vue qui suit la tête : position de la caméra par la lockbar et les rails, tête trouvée par un modèle du corps, distance par Kinect ou webcam, vue en direct dans le plugin VPX.", "url": "https://le-syl21.github.io/headtracking/fr/how-it-works.html", "inLanguage": "fr", "about": {"@id": "https://le-syl21.github.io/headtracking/#app"}}]}</script>
 </head>
 <body>
 <header class="site"><div class="wrap">
@@ -58,8 +58,8 @@ latéraux</strong>.</p>
 <li>Un réseau de neurones, le modèle <em>anchor</em>, repère la lockbar et les rails dans l'image de la caméra. Il
 existe un modèle pour les images couleur et un autre pour les images infrarouges.</li>
 <li>Ensemble, ils forment un rectangle de forme connue. Vu en perspective, il donne la focale de la caméra et sa
-position par rapport à la table, grâce aux points de fuite et à une homographie plane. Les calculs ont été vérifiés à
-0 à 3&nbsp;% près d'un mètre ruban.</li>
+position par rapport à la table, grâce aux points de fuite et à une homographie plane. Sur notre
+propre meuble, le résultat était à moins de 3&nbsp;% du mètre ruban.</li>
 <li>La taille réelle vient de la <strong>largeur de la lockbar</strong>, que vous saisissez dans VPX.
 L'<strong>inclinaison de l'écran</strong> indique au plugin comment le plateau est penché. Ce sont les deux seules
 valeurs à saisir ; <a href="download.html#setup">mesurez-les, ne les devinez pas</a>.</li>
@@ -82,18 +82,21 @@ l'image.</p>
 millimètres. Les deux suivent sur leur flux infrarouge, éclairé par le capteur lui-même, et continuent donc de
 fonctionner dans une salle de jeu sombre. La Kinect v2 tient 30 images par seconde en infrarouge.</li>
 <li><strong>Webcam</strong> : la distance est déduite de la largeur de vos épaules, grâce à la focale retrouvée à
-partir du meuble. C'est ce qui fait d'une simple webcam un suivi de tête en 3D.</li>
+partir du meuble. C'est ce qui fait d'une simple webcam un suivi de tête en 3D. Le calcul suppose des épaules d'adulte
+(40 cm) : il place donc un enfant trop loin.</li>
 </ul>
 <p>Voir <a href="hardware.html">choisir une caméra</a> pour les différences en pratique.</p>
 
 <h2>Dans Visual Pinball X</h2>
 <ul>
-<li>headtracking est un plugin pour le système de plugins de <a href="https://github.com/vpinball/vpinball">Visual Pinball X</a> 10.8.1 et plus
-récent. Il s'active et se règle depuis le menu en jeu, <kbd>F12</kbd> → Plugin Settings → Head Tracking.</li>
+<li>headtracking est un plugin pour le système de plugins de <a href="https://github.com/vpinball/vpinball">Visual Pinball X</a> 10.9. Il s'active et se règle depuis le menu en jeu, <kbd>F12</kbd> → Plugins → Head Tracking.</li>
 <li>Le suivi tourne dans son propre fil d'exécution ; VPX lit la dernière position de la tête à chaque image sans
 attendre, et le plugin met la vue à jour.</li>
-<li>La première position de tête stable d'une partie devient la position neutre. Maintenir le <strong>bouton de la
-lockbar pendant 2 secondes</strong> recentre sur votre position actuelle.</li>
+<li>Une fois le meuble localisé, la vue est placée là où se trouve vraiment votre tête, comme une vraie fenêtre (réglage
+<em>Absolute placement</em>, actif par défaut ; il demande la disposition Window).</li>
+<li>Sinon, la vue suit votre tête par rapport à une position neutre : la première position stable de la partie. Maintenir
+le <strong>bouton de la lockbar pendant 2 secondes</strong> prend votre position actuelle comme nouvelle position
+neutre.</li>
 <li>Des préréglages de lissage (Stable, Normal, Reactive ou Custom) filtrent les tremblements, et chaque réglage se
 modifie en direct pendant la partie. Voir <a href="download.html#settings">les réglages</a>.</li>
 <li>Les problèmes s'affichent à l'écran, pas seulement dans un journal : par exemple quand aucune caméra n'est trouvée,
@@ -110,8 +113,21 @@ bouton <strong>🎁 Contribute</strong> qui <a href="contribute.html">partage un
 <h2>Tout dans un seul plugin</h2>
 <p>Les bibliothèques Kinect (libfreenect et libfreenect2), libjpeg-turbo et le moteur ONNX qui fait tourner les
 réseaux de neurones sont intégrés au plugin, et les modèles sont embarqués dans le programme. Il n'y a ni SDK Kinect de
-Microsoft ni Python à installer. Tout le projet est écrit en Rust ; <a href="https://github.com/Le-Syl21/headtracking/blob/main/CLAUDE.md">CLAUDE.md</a> décrit
+Microsoft ni Python à installer. Notre propre code est en Rust ; <a href="https://github.com/Le-Syl21/headtracking/blob/main/CLAUDE.md">CLAUDE.md</a> décrit
 l'architecture pour les développeurs.</p>
+
+<h2 id="models">Les réseaux de neurones et leur entraînement</h2>
+<ul>
+<li><strong>La tête</strong> : BlazePose, créé et entraîné par Google (MediaPipe), sous licence Apache 2.0. Nous
+l'utilisons tel quel.</li>
+<li><strong>Le meuble</strong> : deux réseaux YOLO11n-pose, un pour l'infrarouge et un pour la couleur. Nous les
+entraînons nous-mêmes, sur des images de vrais meubles envoyées par des joueurs et annotées à la main. Ils sont faits avec
+les outils d'Ultralytics : ces deux fichiers sont donc sous licence AGPL 3.0, contrairement au reste du projet.</li>
+<li>Le dernier entraînement, en décembre 2026, a utilisé 74 images infrarouges et 86 images couleur. Sur des images mises
+de côté, le meuble a été trouvé à chaque fois (15 en infrarouge, 17 en couleur), mais la moitié à quatre cinquièmes
+seulement des lignes étaient à moins de 2&nbsp;% de la largeur de l'image de celles tracées à la main. Ces images viennent
+d'une poignée de meubles : le vôtre peut ne pas être reconnu.</li>
+</ul>
 </div></main>
 <footer class="site"><div class="wrap">
 <a href="https://github.com/Le-Syl21/headtracking">Code source et tickets sur GitHub</a>
