@@ -2,7 +2,7 @@
 
 # 🎯 headtracking
 
-**Real-time head-tracked 3D point-of-view for [Visual Pinball X](https://github.com/vpinball/vpinball) — pure Rust, zero-install, self-calibrating.**
+**Real-time head-tracked 3D point-of-view for [Visual Pinball X](https://github.com/vpinball/vpinball) — written in Rust, zero-install, self-calibrating.**
 
 Move your head, the table's perspective follows — the *fish-tank VR* effect that
 makes a flat screen feel like a real cabinet. An open-source, cross-platform
@@ -354,7 +354,7 @@ en une ligne si la machine atteint le serveur.
   focale récupérée transforme une caméra unique en tracker 3D métrique.
 - **Zéro install côté utilisateur** — un seul binaire plugin, aucun SDK
   Microsoft, tout est lié statiquement.
-- **100 % Rust**, Linux · Windows · macOS.
+- **Écrit en Rust** (les bibliothèques Kinect et de réseaux de neurones embarquées sont en C et C++), Linux · Windows · macOS.
 
 **🎥 Quelle caméra ? Une Kinect v2 d'occasion.** Tous les backends marchent,
 mais le meilleur rapport qualité/prix est une **Kinect v2 (Xbox One)**
